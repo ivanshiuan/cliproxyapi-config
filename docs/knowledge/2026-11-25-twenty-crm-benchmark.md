@@ -25,9 +25,10 @@ Twenty 的核心不是欄位多，是「打開一個客戶就看到全部來往�
 
 ## 行動項（Next action）
 - [x] 補 notes / tasks / tags / interactions / timeline（本次）
-- [ ] Phase 2：工作流自動化（VIP 30 天未到店 → 自動建任務，接 `jobs/`）
-- [ ] Phase 2：LINE 訊息自動寫 interactions（接 LINE webhook）
-- [ ] Phase 2：用標籤分眾廣播（接 `/membership/segments`）
+- [x] 工作流自動化：VIP 30 天未到店 → 自動建任務（`jobs/crm_followup.py`）
+- [x] LINE 訊息自動寫 interactions（`services/crm_line_bridge.py`）
+- [x] 標籤分眾推播 `POST /crm/tags/{id}/broadcast`
+- [ ] LINE 多租戶 channel、webhookEventId 去重（見 docs/29 F 節）
 
 ## 原文摘錄 / 逐字稿重點
 > "Companies, People, and Opportunities" are the standard objects, plus Tasks and Notes.（docs.twenty.com）

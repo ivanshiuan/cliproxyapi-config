@@ -24,6 +24,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
+from .pos_auth import ManagerOverride
+
 
 def _reject_float(value: Any) -> Any:
     """Pre-validator: reject bare ``float`` literals on money fields.
@@ -184,6 +186,20 @@ class OrderVoidRequest(BaseModel):
     reason: str = Field(min_length=1, max_length=200)
 
 
+class OrderRefundRequest(BaseModel):
+    """``POST /orders/{id}/refund`` request body — full refund of a CLOSED order.
+
+    Sensitive (moves money out): the bearer POS principal's role must hold the
+    void permission, or a manager authorizes inline via ``override`` (same gate
+    as 退菜 — ``pos_auth_service.authorize_sensitive``).
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    reason: str = Field(min_length=1, max_length=200)
+    override: ManagerOverride | None = None
+
+
 # ──────────────────────────────────────────────────────────────────────────
 # Response schemas
 # ──────────────────────────────────────────────────────────────────────────
@@ -265,9 +281,50 @@ class OrderResponse(BaseModel):
     external_pos_id: str | None = None
     pos_source: str | None = None
     notes: str | None = None
+    # 退款: set only once the order is REFUNDED (Asia/Taipei).
+    refunded_at: datetime | None = None
+    refund_reason: str | None = None
     lines: list[OrderLineResponse] = Field(default_factory=list)
     discounts: list[OrderDiscountResponse] = Field(default_factory=list)
+    # NB: after a refund this also lists the NEGATIVE reversal rows (same
+    # method, ``reference="refund:<original payment id>"``).
     payments: list[OrderPaymentResponse] = Field(default_factory=list)
+
+
+class RefundPaymentReversal(BaseModel):
+    """One reversing tender written by the refund (amount is negative)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    original_payment_id: UUID
+    reversal_payment_id: UUID
+    method: str
+    amount: Decimal  # negative mirror of the original
+    # True for electronic tenders (credit / LINE Pay / …): the books are
+    # reversed here, but the actual 刷退 must be done in the acquirer's portal.
+    gateway_action_required: bool
+
+
+class OrderRefundResponse(BaseModel):
+    """``POST /orders/{id}/refund`` result — the refunded order plus a money summary."""
+
+    model_config = ConfigDict(frozen=True)
+
+    order: OrderResponse
+    refunded_at: datetime  # Asia/Taipei
+    refund_reason: str
+    authorized_by: UUID
+    authorized_via: Literal["self", "override"]
+    refund_total: Decimal  # sum of all reversed tenders (positive number)
+    cash_refunded: Decimal  # leaves the till → shows up as cash_drawer cash_refunds
+    stored_value_refunded: Decimal  # credited back to the member wallet(s)
+    payment_reversals: list[RefundPaymentReversal] = Field(default_factory=list)
+    points_reversed: Decimal  # points clawed back (positive number; 0 if none)
+    # 發票: refund never auto-issues 折讓/作廢 (needs the 加值中心 integration);
+    # when an invoice was issued we flag it for manual handling.
+    invoice_action_required: bool
+    invoice_number: str | None = None
+    invoice_note: str | None = None
 
 
 __all__ = [
@@ -280,6 +337,9 @@ __all__ = [
     "OrderLineResponse",
     "OrderPaymentCreate",
     "OrderPaymentResponse",
+    "OrderRefundRequest",
+    "OrderRefundResponse",
     "OrderResponse",
     "OrderVoidRequest",
+    "RefundPaymentReversal",
 ]

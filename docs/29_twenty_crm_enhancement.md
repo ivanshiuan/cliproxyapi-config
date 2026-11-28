@@ -69,12 +69,19 @@
 
 ---
 
-## E. Phase 2（本次刻意不做）
-- 自訂欄位引擎（custom objects / fields）
-- 看板 / 表格視圖 UI（本次純後端 API）
-- 工作流自動化（例：「標籤=VIP 且 30 天未到店 → 自動建跟進任務」—— 可接既有 `jobs/` APScheduler）
-- LINE 訊息自動寫入 interactions（接 `integrations/line/` webhook）
-- 用標籤做分眾廣播（接既有 `/membership/segments/{segment}/broadcast`）
+## E. 第二階段（2026-11-28 已完成）
+- **VIP 久未到店 → 自動建跟進任務**：`jobs/crm_followup.py`，每日 04:30（台北）。金卡/白金卡或貼「VIP」標籤、30 天未到店；已有未完成的自動任務就跳過（冪等）。
+- **LINE 訊息 → 聯絡紀錄**：`services/crm_line_bridge.py` 接 webhook。單一失敗不讓 webhook 回 500。
+- **標籤分眾推播**：`POST /crm/tags/{tag_id}/broadcast`（需店長登入），每位收件人寫一筆 outbound 聯絡紀錄。
+- **訂單退款**（主線原本缺）：`POST /orders/{id}/refund`，現金退款進錢箱、儲值退回錢包、點數扣回；與點數到期排程互相扣除，不會重複扣點。
+- **安全修補**：`/membership/segments/{segment}/broadcast` 原本無登入即可推播 LINE，已加店長登入。
+
+## F. 仍待處理
+- **`/orders` 舊路由整支無登入檢查**（建單/查單/結帳/作廢）。真正的 POS 流程走有登入的 `/tables/...`；舊路由要一次接權限，不宜零碎補。
+- **LINE 多租戶**：目前全系統一組 LINE 帳號，無法從訊息判斷是哪家店；同一 LINE 用戶在多家店都是會員時不寫入（寧缺勿錯）。需每店獨立 LINE channel。
+- **LINE 重送去重**：尚未用 `webhookEventId` 去重，LINE 重送會重複記錄。
+- **退款**：部分退款、自動開立發票折讓/作廢（需加值中心）、`lifetime_value` 與推薦點數未反轉。
+- 自訂欄位引擎、看板/表格 UI、CRM 前台畫面。
 
 ---
 

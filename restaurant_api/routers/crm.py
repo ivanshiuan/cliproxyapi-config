@@ -14,7 +14,8 @@ from fastapi import APIRouter, Query, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import AwareDatetime
 
-from ..api.deps import DbSession, TenantId
+from ..api.auth import Admin
+from ..api.deps import DbSession, Messenger, TenantId
 from ..api.errors import DomainError, ErrorBody, domain_error_handler
 from ..models import CustomerTaskStatus
 from ..schemas.crm import (
@@ -25,6 +26,8 @@ from ..schemas.crm import (
     NotePatchRequest,
     NoteResponse,
     TagAttachRequest,
+    TagBroadcastRequest,
+    TagBroadcastResult,
     TagCreateRequest,
     TagPatchRequest,
     TagResponse,
@@ -221,6 +224,24 @@ async def delete_tag_endpoint(
     tag_id: uuid.UUID, session: DbSession, tenant_id: TenantId
 ) -> None:
     await crm_service.delete_tag(session, tag_id, tenant_id=tenant_id)
+
+
+@router.post(
+    "/tags/{tag_id}/broadcast",
+    response_model=TagBroadcastResult,
+    summary="對貼此標籤的客人發 LINE 分眾推播 (需店長登入; 無 LINE → skipped_no_line)",
+)
+async def broadcast_tag_endpoint(
+    _admin: Admin,
+    tag_id: uuid.UUID,
+    payload: TagBroadcastRequest,
+    session: DbSession,
+    tenant_id: TenantId,
+    messenger: Messenger,
+) -> TagBroadcastResult:
+    return await crm_service.broadcast_to_tag(
+        session, tag_id, payload, tenant_id=tenant_id, messenger=messenger
+    )
 
 
 @router.post(

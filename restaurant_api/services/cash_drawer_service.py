@@ -7,11 +7,18 @@ Guided-closing flow: open with a known 備用金, and at close the server comput
 only ever enters what they *counted*, never what they expect. ``variance`` is
 a DB-generated column (``closing_actual - expected_close``).
 
-Scope: ``cash_sales`` sums every ``order_payments`` row with
-``method=CASH`` and ``paid_at`` inside [opened_at, now) for the store. There is
-no dedicated cash-refund flow yet (``OrderStatus.REFUNDED`` exists but nothing
-writes a negative cash movement against it), so ``cash_refunds`` is honestly
-reported as 0 rather than a number we can't actually derive.
+Scope: every ``order_payments`` row with ``method=CASH`` and ``paid_at`` inside
+[opened_at, now] for the store, split by sign:
+
+- ``cash_sales``   = SUM(amount) of the POSITIVE rows (money taken in);
+- ``cash_refunds`` = SUM(-amount) of the NEGATIVE rows (money paid back out —
+  written by ``orders_service.refund_order`` as same-method negative mirrors,
+  stamped ``paid_at`` = refund time, so a refund lands in the shift whose till
+  it physically left, even when the sale was in an earlier shift).
+
+``expected = opening_float + cash_sales - cash_refunds``. Each row is counted in
+exactly one bucket, so a refund is subtracted once (summing all rows into
+``cash_sales`` AND subtracting ``cash_refunds`` would double-deduct it).
 """
 
 from __future__ import annotations
@@ -119,8 +126,10 @@ async def _expected_breakdown(
             )
         )
     ).scalars().all()
-    cash_sales = sum((p.amount for p in cash_rows), Decimal("0"))
-    cash_refunds = Decimal("0")  # honest zero — no cash-refund flow exists yet
+    # Split by sign — each row lands in exactly one bucket (see module docstring).
+    sales_rows = [p for p in cash_rows if p.amount > 0]
+    cash_sales = sum((p.amount for p in sales_rows), Decimal("0"))
+    cash_refunds = sum((-p.amount for p in cash_rows if p.amount < 0), Decimal("0"))
     expected = (row.opening_float + cash_sales - cash_refunds).quantize(
         _MONEY, rounding=ROUND_HALF_UP
     )
@@ -129,7 +138,7 @@ async def _expected_breakdown(
         cash_sales=cash_sales,
         cash_refunds=cash_refunds,
         expected_close=expected,
-        order_count=len(cash_rows),
+        order_count=len(sales_rows),  # cash tenders taken; refunds aren't sales
     )
 
 

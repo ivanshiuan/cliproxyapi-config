@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Query
 
+from ..api.auth import Admin
 from ..api.deps import DbSession, Messenger, TenantId
 from ..schemas.membership_stats import MembershipStatsResponse
 from ..schemas.rfm import (
@@ -53,9 +54,12 @@ async def membership_segments(
 @router.post(
     "/segments/{segment}/broadcast",
     response_model=BroadcastResult,
-    summary="對指定 RFM 分眾發 LINE 分眾推播 (回傳投遞數)",
+    summary="對指定 RFM 分眾發 LINE 分眾推播 (需店長登入; 回傳投遞數)",
 )
 async def broadcast_segment(
+    # Pushes real LINE messages to members as the shop's official account —
+    # must never be reachable without a shop-manager login.
+    _admin: Admin,
     segment: RfmSegment,
     payload: SegmentBroadcastRequest,
     session: DbSession,

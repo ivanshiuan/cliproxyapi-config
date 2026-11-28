@@ -27,6 +27,7 @@ from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..api.errors import ConflictError, NotFoundError, ValidationError
+from ..integrations.line import BroadcastAudience, LineMessage, LineMessenger
 from ..models import (
     Customer,
     CustomerInteraction,
@@ -36,6 +37,8 @@ from ..models import (
     CustomerTask,
     CustomerTaskStatus,
     Employee,
+    InteractionChannel,
+    InteractionDirection,
 )
 from ..schemas.crm import (
     CustomerTagResponse,
@@ -45,6 +48,8 @@ from ..schemas.crm import (
     NotePatchRequest,
     NoteResponse,
     TagAttachRequest,
+    TagBroadcastRequest,
+    TagBroadcastResult,
     TagCreateRequest,
     TagPatchRequest,
     TagResponse,
@@ -719,6 +724,64 @@ async def list_customer_tags(
 # ──────────────────────────────────────────────────────────────────────────
 
 
+async def record_interaction(
+    session: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    customer_id: uuid.UUID,
+    channel: InteractionChannel,
+    direction: InteractionDirection,
+    summary: str,
+    occurred_at: datetime,
+    employee_id: uuid.UUID | None = None,
+    source: str | None = None,
+) -> CustomerInteraction:
+    """Insert one interaction row + its ``crm.interaction.created`` audit.
+
+    No reference checks — callers have already resolved the customer (the
+    HTTP path via ``create_interaction``, the LINE webhook via
+    ``crm_line_bridge``). ``source`` tags the audit row with the producer
+    when it is not a staff-entered record.
+    """
+    occurred_utc = occurred_at.astimezone(UTC)
+    row = CustomerInteraction(
+        tenant_id=tenant_id,
+        customer_id=customer_id,
+        channel=channel,
+        direction=direction,
+        summary=summary,
+        employee_id=employee_id,
+        occurred_at=occurred_utc,
+    )
+    session.add(row)
+    await session.flush()
+    await session.refresh(row)
+
+    after: dict[str, Any] = {
+        "customer_id": str(customer_id),
+        "channel": row.channel.value,
+        "direction": row.direction.value,
+        "occurred_at": occurred_utc.isoformat(),
+    }
+    if source is not None:
+        after["source"] = source
+    await audit(
+        session,
+        action="crm.interaction.created",
+        tenant_id=tenant_id,
+        actor_id=employee_id,
+        target=("customer_interactions", row.id),
+        after=after,
+    )
+    logger.info(
+        "crm.interaction.created interaction_id=%s customer_id=%s channel=%s",
+        row.id,
+        customer_id,
+        row.channel.value,
+    )
+    return row
+
+
 async def create_interaction(
     session: AsyncSession,
     customer_id: uuid.UUID,
@@ -730,38 +793,15 @@ async def create_interaction(
     await _require_employee(
         session, payload.employee_id, tenant_id=tenant_id, field="employee_id"
     )
-    occurred_at = (payload.occurred_at or datetime.now(UTC)).astimezone(UTC)
-    row = CustomerInteraction(
+    row = await record_interaction(
+        session,
         tenant_id=tenant_id,
         customer_id=customer_id,
         channel=payload.channel,
         direction=payload.direction,
         summary=payload.summary,
         employee_id=payload.employee_id,
-        occurred_at=occurred_at,
-    )
-    session.add(row)
-    await session.flush()
-    await session.refresh(row)
-
-    await audit(
-        session,
-        action="crm.interaction.created",
-        tenant_id=tenant_id,
-        actor_id=payload.employee_id,
-        target=("customer_interactions", row.id),
-        after={
-            "customer_id": str(customer_id),
-            "channel": row.channel.value,
-            "direction": row.direction.value,
-            "occurred_at": occurred_at.isoformat(),
-        },
-    )
-    logger.info(
-        "crm.interaction.created interaction_id=%s customer_id=%s channel=%s",
-        row.id,
-        customer_id,
-        row.channel.value,
+        occurred_at=payload.occurred_at or datetime.now(UTC),
     )
     return InteractionResponse.model_validate(row)
 
@@ -788,8 +828,123 @@ async def list_interactions(
     return [InteractionResponse.model_validate(r) for r in rows]
 
 
+# ──────────────────────────────────────────────────────────────────────────
+# Tag broadcast (標籤分眾推播)
+# ──────────────────────────────────────────────────────────────────────────
+
+# LINE multicast accepts at most 500 recipients per call. Module-level so a
+# test can shrink it to exercise per-batch failure accounting.
+BROADCAST_BATCH_SIZE = 500
+_BROADCAST_SUMMARY_TEXT_LEN = 200
+
+
+async def broadcast_to_tag(
+    session: AsyncSession,
+    tag_id: uuid.UUID,
+    payload: TagBroadcastRequest,
+    *,
+    tenant_id: uuid.UUID,
+    messenger: LineMessenger,
+) -> TagBroadcastResult:
+    """LINE-push ``payload.text`` to every live customer carrying the tag.
+
+    Mirrors ``rfm_service.broadcast_to_segment`` (tenant-scoped recipient
+    resolution in the DB, then ``messenger.broadcast`` with an explicit
+    user-id audience), plus per-batch error isolation: a batch whose
+    multicast raises is counted as ``failed`` and the rest still go out.
+    Each successfully reached customer gets one OUTBOUND LINE interaction;
+    the broadcast itself is audited once as ``crm.tag.broadcast``.
+    """
+    tag = await _load_tag(session, tag_id, tenant_id=tenant_id)
+    rows = (
+        await session.execute(
+            select(Customer.id, Customer.line_user_id)
+            .join(CustomerTagLink, CustomerTagLink.customer_id == Customer.id)
+            .where(
+                CustomerTagLink.tag_id == tag.id,
+                CustomerTagLink.tenant_id == tenant_id,
+                Customer.tenant_id == tenant_id,
+                Customer.deleted_at.is_(None),
+            )
+            .order_by(Customer.id)
+        )
+    ).all()
+    reachable = [(cid, uid) for cid, uid in rows if uid]
+    skipped_no_line = len(rows) - len(reachable)
+
+    message = LineMessage(kind="text", text=payload.text)
+    sent_customer_ids: list[uuid.UUID] = []
+    failed = 0
+    for start in range(0, len(reachable), BROADCAST_BATCH_SIZE):
+        batch = reachable[start : start + BROADCAST_BATCH_SIZE]
+        try:
+            await messenger.broadcast(
+                BroadcastAudience(explicit_user_ids=tuple(uid for _, uid in batch)),
+                message,
+            )
+        except Exception:
+            # Best-effort fan-out: one rejected batch (LINE 4xx/5xx, network)
+            # must not abort the remaining batches or the bookkeeping.
+            failed += len(batch)
+            logger.exception(
+                "crm.tag.broadcast_batch_failed tag_id=%s batch_size=%d", tag.id, len(batch)
+            )
+            continue
+        sent_customer_ids.extend(cid for cid, _ in batch)
+
+    if sent_customer_ids:
+        now = datetime.now(UTC)
+        summary = f"[標籤推播:{tag.name}] {payload.text[:_BROADCAST_SUMMARY_TEXT_LEN]}"
+        session.add_all(
+            CustomerInteraction(
+                tenant_id=tenant_id,
+                customer_id=cid,
+                channel=InteractionChannel.LINE,
+                direction=InteractionDirection.OUTBOUND,
+                summary=summary,
+                occurred_at=now,
+            )
+            for cid in sent_customer_ids
+        )
+        await session.flush()
+
+    result = TagBroadcastResult(
+        tag_id=tag.id,
+        targeted=len(rows),
+        sent=len(sent_customer_ids),
+        failed=failed,
+        skipped_no_line=skipped_no_line,
+    )
+    await audit(
+        session,
+        action="crm.tag.broadcast",
+        tenant_id=tenant_id,
+        target=("customer_tags", tag.id),
+        after={
+            "tag_name": tag.name,
+            "text": payload.text[:_BROADCAST_SUMMARY_TEXT_LEN],
+            "text_len": len(payload.text),
+            "targeted": result.targeted,
+            "sent": result.sent,
+            "failed": result.failed,
+            "skipped_no_line": result.skipped_no_line,
+        },
+    )
+    logger.info(
+        "crm.tag.broadcast tag_id=%s targeted=%d sent=%d failed=%d skipped_no_line=%d",
+        tag.id,
+        result.targeted,
+        result.sent,
+        result.failed,
+        result.skipped_no_line,
+    )
+    return result
+
+
 __all__ = [
+    "BROADCAST_BATCH_SIZE",
     "attach_tag",
+    "broadcast_to_tag",
     "create_interaction",
     "create_note",
     "create_tag",
@@ -808,4 +963,5 @@ __all__ = [
     "patch_note",
     "patch_tag",
     "patch_task",
+    "record_interaction",
 ]

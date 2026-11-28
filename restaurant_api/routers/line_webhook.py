@@ -11,7 +11,9 @@ Two things this layer is responsible for, and nothing more:
    We verify it with a constant-time compare and reject anything that
    doesn't match — otherwise anyone who learns the URL could forge events.
 2. **Parse + dispatch.** Valid events are parsed into typed models and
-   handed to a *handler seam*. The default handler just logs. Business
+   handed to a *handler seam*. The default handler logs and records
+   inbound ``message`` events as CRM interactions
+   (``services/crm_line_bridge``, failure-isolated). Business
    flows (reservation re-confirm on a postback, queue ack on a reply,
    food-safety opt-out) register their own handler via
    ``app.dependency_overrides[get_event_handler]`` once their semantics
@@ -19,7 +21,8 @@ Two things this layer is responsible for, and nothing more:
 
 DI seams (override in tests / wiring):
 - ``get_line_channel_secret``  → the HMAC key.
-- ``get_event_handler``        → ``(event, messenger) -> None`` coroutine.
+- ``get_event_handler``        → ``(event, messenger) -> None`` coroutine
+  (default depends on ``DbSession`` and closes over it).
 - ``get_webhook_messenger``    → outbound messenger handlers may reply with.
 """
 
@@ -34,11 +37,13 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, Request, status
 from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..api.deps import get_line_channel_secret, get_line_messenger
+from ..api.deps import DbSession, get_line_channel_secret, get_line_messenger
 from ..api.errors import DomainError
 from ..integrations.line import LineMessenger
 from ..schemas.line import LineWebhookBody, LineWebhookEvent
+from ..services import crm_line_bridge
 
 logger = logging.getLogger("restaurant_api.integrations.line")
 
@@ -99,9 +104,38 @@ async def log_event(event: LineWebhookEvent, messenger: LineMessenger) -> None:
     )
 
 
-def get_event_handler() -> LineEventHandler:
-    """The per-event handler. Default logs; override to wire business flows."""
-    return log_event
+def compose_handlers(*handlers: LineEventHandler) -> LineEventHandler:
+    """Run several handlers in order for each event (same seam signature)."""
+
+    async def _composed(event: LineWebhookEvent, messenger: LineMessenger) -> None:
+        for h in handlers:
+            await h(event, messenger)
+
+    return _composed
+
+
+def crm_bridge_handler(session: AsyncSession) -> LineEventHandler:
+    """Bind the request's DB session into a seam-shaped CRM bridge handler.
+
+    The bridge is failure-isolated (SAVEPOINT + swallow-and-log), so a bad
+    event can never turn the webhook into a 500 that LINE would redeliver.
+    """
+
+    async def _bridge(event: LineWebhookEvent, messenger: LineMessenger) -> None:
+        await crm_line_bridge.record_inbound_line_event_safe(session, event)
+
+    return _bridge
+
+
+def get_event_handler(session: DbSession) -> LineEventHandler:
+    """The per-event handler: structured log + CRM inbound-message bridge.
+
+    Takes the request DB session as a sub-dependency and closes over it, so
+    the handler keeps its ``(event, messenger)`` shape. Overriding this
+    dependency (tests / future flows) also drops the session sub-dependency,
+    which keeps DB-less webhook tests DB-less.
+    """
+    return compose_handlers(log_event, crm_bridge_handler(session))
 
 
 SecretDep = Annotated[str, Depends(get_line_channel_secret)]
@@ -166,6 +200,8 @@ __all__ = [
     "InvalidSignatureError",
     "InvalidWebhookPayloadError",
     "WebhookNotConfiguredError",
+    "compose_handlers",
+    "crm_bridge_handler",
     "get_event_handler",
     "log_event",
     "router",

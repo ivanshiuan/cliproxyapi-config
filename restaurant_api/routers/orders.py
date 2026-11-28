@@ -21,9 +21,12 @@ from fastapi.responses import JSONResponse
 
 from ..api.deps import DbSession, Messenger, TenantId
 from ..api.errors import DomainError, ErrorBody, domain_error_handler
+from ..api.pos_auth import PosActor
 from ..schemas.orders import (
     OrderCloseRequest,
     OrderCreateRequest,
+    OrderRefundRequest,
+    OrderRefundResponse,
     OrderResponse,
     OrderVoidRequest,
 )
@@ -112,6 +115,35 @@ async def void_order_endpoint(
         order_id=order_id,
         tenant_id=tenant_id,
         reason=payload.reason,
+    )
+
+
+@router.post(
+    "/{order_id}/refund",
+    response_model=OrderRefundResponse,
+    summary="Full refund of a CLOSED order — reverses tenders, 儲值, points; gated like 退菜.",
+)
+async def refund_order_endpoint(
+    order_id: uuid.UUID,
+    payload: OrderRefundRequest,
+    session: DbSession,
+    tenant_id: TenantId,
+    principal: PosActor,
+) -> OrderRefundResponse:
+    """``POST /orders/{id}/refund`` — CLOSED → REFUNDED.
+
+    Authority comes from the ``Authorization: Bearer <POS token>`` principal
+    (role must hold the void permission) or an inline manager ``override``
+    PIN in the body; otherwise 403. Non-CLOSED / already-refunded → 409.
+    """
+    return await orders_service.refund_order(
+        session=session,
+        order_id=order_id,
+        tenant_id=tenant_id,
+        reason=payload.reason,
+        principal=principal,
+        override_employee_id=payload.override.employee_id if payload.override else None,
+        override_pin=payload.override.pin if payload.override else None,
     )
 
 

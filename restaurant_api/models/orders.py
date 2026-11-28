@@ -269,6 +269,16 @@ class Order(TenantScopedMixin, TimestampedMixin, SoftDeleteMixin, Base):
 
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
 
+    # 退款 (refund) — stamped by ``orders_service.refund_order`` on the
+    # CLOSED → REFUNDED transition. Nullable: only refunded orders carry them.
+    # The money reversal itself lives in negative ``order_payments`` rows; the
+    # authorizing employee lives in ``audit_log`` (action ``order.refunded``).
+    refunded_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    refund_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
     lines: Mapped[list[OrderLine]] = relationship(
         back_populates="order",
         cascade="all, delete-orphan",

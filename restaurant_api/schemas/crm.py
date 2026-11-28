@@ -61,6 +61,7 @@ TaskBody = Annotated[str, Field(max_length=4000)]
 TagName = Annotated[str, BeforeValidator(_strip), Field(min_length=1, max_length=40)]
 TagColor = Annotated[str, BeforeValidator(_strip), Field(min_length=1, max_length=16)]
 Summary = Annotated[str, BeforeValidator(_strip), Field(min_length=1, max_length=2000)]
+BroadcastText = Annotated[str, BeforeValidator(_strip), Field(min_length=1, max_length=1000)]
 
 
 def _reject_explicit_null(model: BaseModel, fields: tuple[str, ...]) -> None:
@@ -192,6 +193,27 @@ class TagAttachRequest(BaseModel):
     tag_id: UUID
 
 
+class TagBroadcastRequest(BaseModel):
+    """LINE text pushed to every LINE-reachable customer carrying the tag."""
+
+    model_config = ConfigDict(frozen=True)
+
+    text: BroadcastText
+
+
+class TagBroadcastResult(BaseModel):
+    """``targeted`` = live tagged customers; ``targeted == sent + failed +
+    skipped_no_line`` (no ``line_user_id`` → skipped, never attempted)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    tag_id: UUID
+    targeted: int
+    sent: int
+    failed: int
+    skipped_no_line: int
+
+
 class CustomerTagResponse(BaseModel):
     """A tag as attached to one customer."""
 
@@ -274,6 +296,8 @@ __all__ = [
     "NoteResponse",
     "StrictDecimal",
     "TagAttachRequest",
+    "TagBroadcastRequest",
+    "TagBroadcastResult",
     "TagCreateRequest",
     "TagPatchRequest",
     "TagResponse",

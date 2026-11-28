@@ -20,6 +20,7 @@ import pytest
 import pytest_asyncio  # type: ignore[import-not-found]
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from restaurant_api.api.auth import AdminPrincipal, require_admin
 from restaurant_api.api.deps import get_current_tenant_id, get_db, get_line_messenger
 from restaurant_api.integrations.line import StubLineMessenger
 from restaurant_api.main import app
@@ -209,7 +210,17 @@ async def test_http_segments_and_broadcast(
     assert len(segs) == 6  # all labels present
     assert segs["at_risk"] >= 1
 
-    # broadcast to at_risk → delivers to the 1 LINE-reachable member
+    # broadcast pushes real LINE messages as the shop → no login, no send
+    sent_before = len(stub_messenger.sent_messages)
+    r = await client.post(
+        "/membership/segments/at_risk/broadcast",
+        json={"message": "想念您 回來享 9 折"},
+    )
+    assert r.status_code == 401, r.text
+    assert len(stub_messenger.sent_messages) == sent_before
+
+    # shop-manager login → delivers to the 1 LINE-reachable member
+    app.dependency_overrides[require_admin] = lambda: AdminPrincipal()
     r = await client.post(
         "/membership/segments/at_risk/broadcast",
         json={"message": "想念您 回來享 9 折"},
