@@ -1,460 +1,179 @@
-"""Router-level integration tests for ``/reports`` (營運報表, G8).
+"""Integration tests for the /reports router (營運報表 + 後台匯出).
 
-Coverage map (task acceptance criteria):
-    test_daily_gross_revenue_and_order_count   → daily revenue over closed orders
-    test_daily_excludes_refunded_from_revenue  → refunds excluded + counted separately
-    test_daily_payments_breakdown              → per-method amount/count
-    test_daily_cogs_null_skipped_margin        → NULL cogs skipped; margin = rev - cogs
-    test_daily_unknown_store_404               → store scoping / 404
-    test_monthly_rows_and_totals               → per-day rows + month totals
-    test_monthly_month_13_422                  → month validation
-    test_products_ranking_by_revenue_with_margin → ranking desc + margin columns
-    test_products_limit_param                  → limit query param
-    test_period_tpe_hour_boundary              → Asia/Taipei hour filter boundary
-    test_period_no_orders_zero_avg_ticket      → zero-division guard
-    test_period_date_from_after_date_to_422    → date range validation
-    test_reconciliation_open_refund_cash       → open orders, refunds, cash_expected
-
-All rows are scoped to the per-test ``seed_tenant`` / ``seed_store`` and
-rolled back by the savepoint fixture — no full-table assertions.
+Drives real closed orders through the POS till (open → add → cash checkout) and
+asserts the day-close report reconciles exactly with what was charged, plus the
+top-items ranking, CSV export shape, and date-range validation.
 """
 
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, date, datetime
+from collections.abc import AsyncIterator
 from decimal import Decimal
-from typing import Any
 
+import httpx
+import pytest
+import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from restaurant_api.models import MenuItem
-from restaurant_api.models.orders import (
-    Order,
-    OrderLine,
-    OrderPayment,
-    OrderStatus,
-    PaymentMethod,
-)
-from restaurant_api.routers import reports as reports_router_module
+from restaurant_api.api.deps import get_current_tenant_id, get_db
+from restaurant_api.main import app
+from restaurant_api.models import Store, Tenant
 
-# Mount /reports onto the shared app (main.py doesn't include it —
-# file-ownership boundary). ``_mount`` is idempotent.
-reports_router_module._mount()
-
-BDATE = date(2026, 8, 10)
+pytestmark = pytest.mark.asyncio
 
 
-# ──────────────────────────────────────────────────────────────────────────
-# Seed helper — one order with lines/payments, scoped to the seed tenant
-# ──────────────────────────────────────────────────────────────────────────
-
-
-async def _mk_order(
+@pytest_asyncio.fixture
+async def client(
     db_session: AsyncSession,
-    seed_tenant: Any,
-    seed_store: Any,
-    *,
-    status: OrderStatus = OrderStatus.CLOSED,
-    business_date: date = BDATE,
-    opened_at: datetime | None = None,
-    lines: list[tuple[uuid.UUID, str, str, str | None]] = (),  # type: ignore[assignment]
-    payments: list[tuple[PaymentMethod, str]] = (),  # type: ignore[assignment]
-    refund_reason: str | None = None,
-) -> Order:
-    """Create an order + lines + payments. Line tuple: (menu_item_id, qty,
-    unit_price, cogs_actual-or-None); payment tuple: (method, amount)."""
-    order = Order(
-        tenant_id=seed_tenant.id,
-        store_id=seed_store.id,
-        order_no=f"RPT-{uuid.uuid4().hex[:8]}",
-        business_date=business_date,
-        status=status,
-        refund_reason=refund_reason,
-    )
-    if opened_at is not None:
-        order.opened_at = opened_at
-    db_session.add(order)
-    await db_session.flush()
+    seed_tenant: Tenant,
+) -> AsyncIterator[httpx.AsyncClient]:
+    async def _override_db() -> AsyncIterator[AsyncSession]:
+        yield db_session
 
-    for menu_item_id, qty, unit_price, cogs in lines:
-        q, p = Decimal(qty), Decimal(unit_price)
-        db_session.add(
-            OrderLine(
-                tenant_id=seed_tenant.id,
-                order_id=order.id,
-                menu_item_id=menu_item_id,
-                qty=q,
-                unit_price=p,
-                line_total=q * p,
-                cogs_actual=Decimal(cogs) if cogs is not None else None,
-            ),
+    def _override_tenant() -> uuid.UUID:
+        return seed_tenant.id
+
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_current_tenant_id] = _override_tenant
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+        yield ac
+    app.dependency_overrides.clear()
+
+
+async def _item(client: httpx.AsyncClient, store: str, sku: str, price: str) -> dict:
+    r = await client.post(
+        "/menu/items",
+        json={"store_id": store, "sku": sku, "name": f"品項{sku}", "price": price},
+    )
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+async def _sell(
+    client: httpx.AsyncClient, store: str, table_name: str, lines: list[tuple[str, str]]
+) -> dict:
+    """Open a table, add (menu_item_id, qty) lines, cash-checkout. Return the
+    checkout result."""
+    t = (await client.post("/tables", json={"store_id": store, "name": table_name})).json()
+    sess = (await client.post(f"/tables/{t['id']}/open", json={"party_size": 2})).json()
+    for item_id, qty in lines:
+        r = await client.post(
+            f"/tables/sessions/{sess['id']}/lines",
+            json={"menu_item_id": item_id, "qty": qty},
         )
-    for method, amount in payments:
-        db_session.add(
-            OrderPayment(
-                tenant_id=seed_tenant.id,
-                order_id=order.id,
-                method=method,
-                amount=Decimal(amount),
-            ),
+        assert r.status_code == 201, r.text
+    co = await client.post(
+        f"/tables/sessions/{sess['id']}/checkout", json={"tendered": "100000"}
+    )
+    assert co.status_code == 200, co.text
+    return co.json()
+
+
+async def test_daily_sales_reconciles_with_till(
+    client: httpx.AsyncClient, seed_store: Store
+) -> None:
+    store = str(seed_store.id)
+    it = await _item(client, store, "R1", "150")
+    co = await _sell(client, store, "RT1", [(it["id"], "2")])  # net 300
+    biz_date = co["order"]["business_date"]
+
+    r = await client.get("/reports/sales", params={"store_id": store, "date_from": biz_date})
+    assert r.status_code == 200, r.text
+    rep = r.json()
+    assert rep["order_count"] == 1
+    assert Decimal(rep["gross_sales"]) == Decimal("300")
+    assert Decimal(rep["net_sales"]) == Decimal("300")
+    assert Decimal(rep["discount_total"]) == Decimal("0")
+    assert Decimal(rep["item_count"]) == Decimal("2")
+    assert Decimal(rep["avg_ticket"]) == Decimal("300")
+    # payment breakdown: one cash payment of 300
+    cash = next(p for p in rep["payments"] if p["method"] == "cash")
+    assert cash["count"] == 1
+    assert Decimal(cash["amount"]) == Decimal("300")
+
+
+async def test_sales_sums_multiple_orders(
+    client: httpx.AsyncClient, seed_store: Store
+) -> None:
+    store = str(seed_store.id)
+    it = await _item(client, store, "R2", "100")
+    co1 = await _sell(client, store, "RT2", [(it["id"], "1")])  # 100
+    await _sell(client, store, "RT3", [(it["id"], "3")])  # 300
+    biz_date = co1["order"]["business_date"]
+
+    rep = (
+        await client.get("/reports/sales", params={"store_id": store, "date_from": biz_date})
+    ).json()
+    assert rep["order_count"] == 2
+    assert Decimal(rep["net_sales"]) == Decimal("400")
+    assert Decimal(rep["avg_ticket"]) == Decimal("200")
+
+
+async def test_top_items_ranked_by_qty(
+    client: httpx.AsyncClient, seed_store: Store
+) -> None:
+    store = str(seed_store.id)
+    a = await _item(client, store, "TA", "50")
+    b = await _item(client, store, "TB", "80")
+    co = await _sell(client, store, "RT4", [(a["id"], "5"), (b["id"], "2")])
+    biz_date = co["order"]["business_date"]
+
+    rows = (
+        await client.get(
+            "/reports/top-items", params={"store_id": store, "date_from": biz_date}
         )
-    await db_session.flush()
-    return order
+    ).json()
+    assert [r["menu_item_id"] for r in rows][:2] == [a["id"], b["id"]]  # 5 qty > 2 qty
+    top = rows[0]
+    assert Decimal(top["qty"]) == Decimal("5")
+    assert Decimal(top["revenue"]) == Decimal("250")
+    assert top["name"] == "品項TA"
 
 
-def _err(body: dict[str, Any]) -> dict[str, Any]:
-    """Inner error dict regardless of envelope shape."""
-    if "error" in body:
-        return body["error"]
-    if "detail" in body and isinstance(body["detail"], dict):
-        return body["detail"]
-    return body
+async def test_orders_csv_export(
+    client: httpx.AsyncClient, seed_store: Store
+) -> None:
+    store = str(seed_store.id)
+    it = await _item(client, store, "R3", "120")
+    co = await _sell(client, store, "RT5", [(it["id"], "2")])  # 240
+    biz_date = co["order"]["business_date"]
 
-
-# ──────────────────────────────────────────────────────────────────────────
-# /reports/daily
-# ──────────────────────────────────────────────────────────────────────────
-
-
-async def test_daily_gross_revenue_and_order_count(
-    client, db_session, seed_tenant, seed_store, seed_menu_item,
-):
-    """Two closed orders → gross_revenue is the sum of their line_totals."""
-    mi = seed_menu_item.id
-    await _mk_order(db_session, seed_tenant, seed_store, lines=[(mi, "2", "250.00", None)])
-    await _mk_order(db_session, seed_tenant, seed_store, lines=[(mi, "1", "100.00", None)])
-
-    resp = await client.get(
-        "/reports/daily",
-        params={"store_id": str(seed_store.id), "business_date": BDATE.isoformat()},
+    r = await client.get(
+        "/reports/export/orders.csv", params={"store_id": store, "date_from": biz_date}
     )
-    assert resp.status_code == 200
-    body = resp.json()
-    assert Decimal(body["gross_revenue"]) == Decimal("600.00")
-    assert body["order_count"] == 2
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/csv")
+    assert "attachment" in r.headers["content-disposition"]
+    text = r.text
+    assert "order_no,business_date" in text  # header present
+    assert co["order"]["order_no"] in text
+    assert "240.00" in text  # net column (discount engine returns 2dp)
+    assert "cash:240" in text  # payment breakdown column
 
 
-async def test_daily_excludes_refunded_from_revenue(
-    client, db_session, seed_tenant, seed_store, seed_menu_item,
-):
-    """Refunded orders never count toward revenue; they show up as refunds."""
-    mi = seed_menu_item.id
-    await _mk_order(db_session, seed_tenant, seed_store, lines=[(mi, "1", "300.00", None)])
-    await _mk_order(
-        db_session, seed_tenant, seed_store,
-        status=OrderStatus.REFUNDED,
-        lines=[(mi, "1", "500.00", None)],
-        refund_reason="客訴",
+async def test_empty_day_is_all_zero(
+    client: httpx.AsyncClient, seed_store: Store
+) -> None:
+    store = str(seed_store.id)
+    rep = (
+        await client.get(
+            "/reports/sales", params={"store_id": store, "date_from": "2000-01-01"}
+        )
+    ).json()
+    assert rep["order_count"] == 0
+    assert Decimal(rep["net_sales"]) == Decimal("0")
+    assert Decimal(rep["avg_ticket"]) == Decimal("0")
+    assert rep["payments"] == []
+
+
+async def test_bad_date_range_422(
+    client: httpx.AsyncClient, seed_store: Store
+) -> None:
+    store = str(seed_store.id)
+    r = await client.get(
+        "/reports/sales",
+        params={"store_id": store, "date_from": "2026-07-10", "date_to": "2026-07-01"},
     )
-
-    resp = await client.get(
-        "/reports/daily",
-        params={"store_id": str(seed_store.id), "business_date": BDATE.isoformat()},
-    )
-    assert resp.status_code == 200
-    body = resp.json()
-    assert Decimal(body["gross_revenue"]) == Decimal("300.00")
-    assert body["refund_count"] == 1
-    assert Decimal(body["refund_amount"]) == Decimal("500.00")
-
-
-async def test_daily_payments_breakdown(
-    client, db_session, seed_tenant, seed_store, seed_menu_item,
-):
-    """Per-method breakdown: cash x2 orders, credit x1."""
-    mi = seed_menu_item.id
-    await _mk_order(
-        db_session, seed_tenant, seed_store,
-        lines=[(mi, "1", "200.00", None)],
-        payments=[(PaymentMethod.CASH, "200.00")],
-    )
-    await _mk_order(
-        db_session, seed_tenant, seed_store,
-        lines=[(mi, "1", "150.00", None)],
-        payments=[(PaymentMethod.CASH, "50.00"), (PaymentMethod.CREDIT, "100.00")],
-    )
-
-    resp = await client.get(
-        "/reports/daily",
-        params={"store_id": str(seed_store.id), "business_date": BDATE.isoformat()},
-    )
-    assert resp.status_code == 200
-    breakdown = {p["method"]: p for p in resp.json()["payments"]}
-    assert Decimal(breakdown["cash"]["amount"]) == Decimal("250.00")
-    assert breakdown["cash"]["count"] == 2
-    assert Decimal(breakdown["credit"]["amount"]) == Decimal("100.00")
-    assert breakdown["credit"]["count"] == 1
-
-
-async def test_daily_cogs_null_skipped_margin(
-    client, db_session, seed_tenant, seed_store, seed_menu_item,
-):
-    """A line with NULL cogs_actual is skipped; margin = revenue - cogs."""
-    mi = seed_menu_item.id
-    await _mk_order(
-        db_session, seed_tenant, seed_store,
-        lines=[(mi, "1", "250.00", "80.00"), (mi, "1", "100.00", None)],
-    )
-
-    resp = await client.get(
-        "/reports/daily",
-        params={"store_id": str(seed_store.id), "business_date": BDATE.isoformat()},
-    )
-    assert resp.status_code == 200
-    body = resp.json()
-    assert Decimal(body["cogs_total"]) == Decimal("80.00")
-    assert Decimal(body["gross_margin"]) == Decimal("270.00")  # 350 - 80
-
-
-async def test_daily_unknown_store_404(client):
-    """A store_id that doesn't exist → 404 NOT_FOUND envelope."""
-    resp = await client.get(
-        "/reports/daily",
-        params={"store_id": str(uuid.uuid4()), "business_date": BDATE.isoformat()},
-    )
-    assert resp.status_code == 404
-    assert _err(resp.json())["code"] == "NOT_FOUND"
-
-
-# ──────────────────────────────────────────────────────────────────────────
-# /reports/monthly
-# ──────────────────────────────────────────────────────────────────────────
-
-
-async def test_monthly_rows_and_totals(
-    client, db_session, seed_tenant, seed_store, seed_menu_item,
-):
-    """Orders on two days → two rows + correct month totals."""
-    mi = seed_menu_item.id
-    await _mk_order(
-        db_session, seed_tenant, seed_store,
-        business_date=date(2026, 8, 10),
-        lines=[(mi, "1", "300.00", "90.00")],
-    )
-    await _mk_order(
-        db_session, seed_tenant, seed_store,
-        business_date=date(2026, 8, 11),
-        lines=[(mi, "2", "100.00", "60.00")],
-    )
-
-    resp = await client.get(
-        "/reports/monthly",
-        params={"store_id": str(seed_store.id), "year": 2026, "month": 8},
-    )
-    assert resp.status_code == 200
-    body = resp.json()
-    assert len(body["days"]) == 2
-    assert body["days"][0]["business_date"] == "2026-08-10"
-    assert Decimal(body["days"][0]["revenue"]) == Decimal("300.00")
-    assert Decimal(body["total_revenue"]) == Decimal("500.00")
-    assert body["total_orders"] == 2
-    assert Decimal(body["total_cogs"]) == Decimal("150.00")
-    assert Decimal(body["total_margin"]) == Decimal("350.00")
-
-
-async def test_monthly_month_13_422(client, seed_store):
-    """month=13 → 422 VALIDATION_ERROR."""
-    resp = await client.get(
-        "/reports/monthly",
-        params={"store_id": str(seed_store.id), "year": 2026, "month": 13},
-    )
-    assert resp.status_code == 422
-    assert _err(resp.json())["code"] == "VALIDATION_ERROR"
-
-
-# ──────────────────────────────────────────────────────────────────────────
-# /reports/products
-# ──────────────────────────────────────────────────────────────────────────
-
-
-async def _second_menu_item(db_session, seed_tenant, seed_store) -> MenuItem:
-    item = MenuItem(
-        tenant_id=seed_tenant.id,
-        store_id=seed_store.id,
-        sku=f"SKU-{uuid.uuid4().hex[:8]}",
-        name="Test Fries",
-        price=Decimal("80.00"),
-        is_available=True,
-        allergens=[],
-    )
-    db_session.add(item)
-    await db_session.flush()
-    return item
-
-
-async def test_products_ranking_by_revenue_with_margin(
-    client, db_session, seed_tenant, seed_store, seed_menu_item,
-):
-    """Burger out-earns fries → ranked first; margin = revenue - cogs."""
-    fries = await _second_menu_item(db_session, seed_tenant, seed_store)
-    await _mk_order(
-        db_session, seed_tenant, seed_store,
-        lines=[
-            (seed_menu_item.id, "2", "250.00", "160.00"),  # burger 500 rev
-            (fries.id, "3", "80.00", "60.00"),  # fries 240 rev
-        ],
-    )
-
-    resp = await client.get(
-        "/reports/products",
-        params={
-            "store_id": str(seed_store.id),
-            "date_from": BDATE.isoformat(),
-            "date_to": BDATE.isoformat(),
-        },
-    )
-    assert resp.status_code == 200
-    items = resp.json()["items"]
-    assert [row["name"] for row in items] == ["Test Burger", "Test Fries"]
-    top = items[0]
-    assert top["menu_item_id"] == str(seed_menu_item.id)
-    assert Decimal(top["qty_sold"]) == Decimal("2")
-    assert Decimal(top["revenue"]) == Decimal("500.00")
-    assert Decimal(top["cogs"]) == Decimal("160.00")
-    assert Decimal(top["margin"]) == Decimal("340.00")
-
-
-async def test_products_limit_param(
-    client, db_session, seed_tenant, seed_store, seed_menu_item,
-):
-    """limit=1 truncates the ranking to the top seller only."""
-    fries = await _second_menu_item(db_session, seed_tenant, seed_store)
-    await _mk_order(
-        db_session, seed_tenant, seed_store,
-        lines=[(seed_menu_item.id, "1", "250.00", None), (fries.id, "1", "80.00", None)],
-    )
-
-    resp = await client.get(
-        "/reports/products",
-        params={
-            "store_id": str(seed_store.id),
-            "date_from": BDATE.isoformat(),
-            "date_to": BDATE.isoformat(),
-            "limit": 1,
-        },
-    )
-    assert resp.status_code == 200
-    items = resp.json()["items"]
-    assert len(items) == 1
-    assert items[0]["name"] == "Test Burger"
-
-
-# ──────────────────────────────────────────────────────────────────────────
-# /reports/period
-# ──────────────────────────────────────────────────────────────────────────
-
-
-async def test_period_tpe_hour_boundary(
-    client, db_session, seed_tenant, seed_store, seed_menu_item,
-):
-    """Lunch window 11-14 TPE: 03:30 UTC (11:30 TPE) is in; 06:30 UTC
-    (14:30 TPE) is out — the filter must apply Asia/Taipei, not UTC hours."""
-    mi = seed_menu_item.id
-    await _mk_order(
-        db_session, seed_tenant, seed_store,
-        opened_at=datetime(2026, 8, 10, 3, 30, tzinfo=UTC),  # 11:30 TPE — in
-        lines=[(mi, "1", "300.00", None)],
-    )
-    await _mk_order(
-        db_session, seed_tenant, seed_store,
-        opened_at=datetime(2026, 8, 10, 6, 30, tzinfo=UTC),  # 14:30 TPE — out
-        lines=[(mi, "1", "999.00", None)],
-    )
-
-    resp = await client.get(
-        "/reports/period",
-        params={
-            "store_id": str(seed_store.id),
-            "date_from": BDATE.isoformat(),
-            "date_to": BDATE.isoformat(),
-            "hour_from": 11,
-            "hour_to": 14,
-        },
-    )
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["order_count"] == 1
-    assert Decimal(body["revenue"]) == Decimal("300.00")
-    assert Decimal(body["avg_ticket"]) == Decimal("300.00")
-
-
-async def test_period_no_orders_zero_avg_ticket(client, seed_store):
-    """Empty window → revenue 0, order_count 0, avg_ticket 0 (no div-by-zero)."""
-    resp = await client.get(
-        "/reports/period",
-        params={
-            "store_id": str(seed_store.id),
-            "date_from": BDATE.isoformat(),
-            "date_to": BDATE.isoformat(),
-            "hour_from": 2,
-            "hour_to": 4,
-        },
-    )
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["order_count"] == 0
-    assert Decimal(body["revenue"]) == Decimal("0")
-    assert Decimal(body["avg_ticket"]) == Decimal("0")
-
-
-async def test_period_date_from_after_date_to_422(client, seed_store):
-    """date_from > date_to → 422 VALIDATION_ERROR."""
-    resp = await client.get(
-        "/reports/period",
-        params={
-            "store_id": str(seed_store.id),
-            "date_from": "2026-08-11",
-            "date_to": "2026-08-10",
-            "hour_from": 11,
-            "hour_to": 14,
-        },
-    )
-    assert resp.status_code == 422
-    assert _err(resp.json())["code"] == "VALIDATION_ERROR"
-
-
-# ──────────────────────────────────────────────────────────────────────────
-# /reports/reconciliation
-# ──────────────────────────────────────────────────────────────────────────
-
-
-async def test_reconciliation_open_refund_cash(
-    client, db_session, seed_tenant, seed_store, seed_menu_item,
-):
-    """Open order listed with amount; refund listed with reason; cash_expected
-    equals the cash tender total of closed orders."""
-    mi = seed_menu_item.id
-    open_order = await _mk_order(
-        db_session, seed_tenant, seed_store,
-        status=OrderStatus.OPEN,
-        lines=[(mi, "1", "180.00", None)],
-    )
-    await _mk_order(
-        db_session, seed_tenant, seed_store,
-        status=OrderStatus.REFUNDED,
-        lines=[(mi, "1", "250.00", None)],
-        refund_reason="上錯餐",
-    )
-    await _mk_order(
-        db_session, seed_tenant, seed_store,
-        lines=[(mi, "2", "200.00", None)],
-        payments=[(PaymentMethod.CASH, "300.00"), (PaymentMethod.LINEPAY, "100.00")],
-    )
-
-    resp = await client.get(
-        "/reports/reconciliation",
-        params={"store_id": str(seed_store.id), "business_date": BDATE.isoformat()},
-    )
-    assert resp.status_code == 200
-    body = resp.json()
-
-    assert len(body["open_orders"]) == 1
-    assert body["open_orders"][0]["order_id"] == str(open_order.id)
-    assert Decimal(body["open_orders"][0]["amount"]) == Decimal("180.00")
-
-    assert len(body["refunds"]) == 1
-    assert Decimal(body["refunds"][0]["amount"]) == Decimal("250.00")
-    assert body["refunds"][0]["reason"] == "上錯餐"
-
-    assert Decimal(body["cash_expected"]) == Decimal("300.00")
+    assert r.status_code == 422

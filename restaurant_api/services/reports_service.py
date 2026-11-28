@@ -1,455 +1,426 @@
-"""營運報表 aggregation service — read-only, aggregates ORM tables directly.
+"""營運報表 + 後台匯出 — read-only aggregations over closed orders.
 
-Design notes
-============
-- Competes with 好點 POS cloud reports (see ``docs/13_haodian_pos_comparison.md``
-  G8) but every report also carries COGS + gross margin — the wedge feature.
-- Aggregates ``orders`` / ``order_lines`` / ``order_payments`` directly.
-  Deliberately does NOT depend on the ``mv_daily_pnl`` materialised view so
-  these reports are live (no refresh lag) and view-schema independent.
-- Revenue = sum of ``order_lines.line_total`` for ``status='closed'`` orders
-  only. Refunded / voided / open orders never count toward revenue.
-- COGS = sum of ``order_lines.cogs_actual`` (NULL lines skipped — the BOM
-  consumption job may not have priced them yet).
-- ``business_date`` comparisons are direct (it's already the operational
-  day). The /period daypart filter converts ``opened_at`` to Asia/Taipei
-  wall-clock hours via ``timezone('Asia/Taipei', opened_at)``.
-- Phase-1 tenancy: tenant is derived from the store row (same pattern as
-  ``orders_service._resolve_tenant_from_store``), not trusted from headers.
+Design:
+- Scope is always (tenant, store, business_date range, status=CLOSED). Open /
+  voided orders never count toward sales.
+- Sales totals reuse ``orders_service._compute_net_revenue`` per order so the
+  report's ``net_sales`` equals the sum of what the till actually charged — no
+  second, drifting implementation of the discount stack.
+- Per-order Python aggregation (not one big SQL SUM) is deliberate: the discount
+  precedence lives in the calc engine, not in SQL. A day is hundreds of orders,
+  so loading them is cheap; if this ever needs month-range scale, precompute
+  into the ``mv_daily_pnl`` materialised view instead of reimplementing the
+  stack in SQL.
+- ``top_items`` *can* aggregate in SQL (line totals are pre-order-discount, a
+  plain SUM), so it does — much cheaper than loading every line.
+- CSV export is one row per closed order: what a bookkeeper reconciles against.
 """
 
 from __future__ import annotations
 
-import calendar
-import logging
+import csv
+import io
 import uuid
 from datetime import date
 from decimal import Decimal
-from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
-from ..api.errors import NotFoundError, ValidationError
-from ..models.menu import MenuItem
-from ..models.orders import Order, OrderLine, OrderPayment, OrderStatus, PaymentMethod
-from ..models.stores import Store
+from ..api.errors import ValidationError
+from ..models import MenuItem, Order, OrderLine, OrderStatus, Store
 from ..schemas.reports import (
-    DailyReportResponse,
-    MonthlyReportResponse,
-    MonthlyReportRow,
-    OpenOrderRow,
-    PaymentMethodBreakdown,
-    PeriodReportResponse,
-    ProductReportRow,
-    ProductsReportResponse,
-    ReconciliationReportResponse,
-    RefundRow,
+    ChannelReport,
+    ChannelSlice,
+    HourlyReport,
+    HourlySlice,
+    HqDashboard,
+    PaymentBreakdown,
+    SalesReport,
+    StoreSlice,
+    TopItem,
 )
-
-if TYPE_CHECKING:
-    from sqlalchemy.ext.asyncio import AsyncSession
-
-logger = logging.getLogger("restaurant_api.services.reports")
+from . import pos_order_service
 
 _TPE = ZoneInfo("Asia/Taipei")
-_ZERO = Decimal("0")
-_CENT4 = Decimal("0.0001")
+_MONEY = Decimal("0.01")
 
 
-# ──────────────────────────────────────────────────────────────────────────
-# Shared helpers
-# ──────────────────────────────────────────────────────────────────────────
-
-
-async def _resolve_store_tenant(
-    session: AsyncSession,
-    store_id: uuid.UUID,
-    request_tenant_id: uuid.UUID,
-) -> uuid.UUID:
-    """Phase-1: derive tenant from the store row; 404 if the store is unknown."""
-    _ = request_tenant_id  # reserved for Phase 2 hard mismatch check
-    stmt = select(Store.tenant_id).where(Store.id == store_id)
-    tenant = (await session.execute(stmt)).scalar_one_or_none()
-    if tenant is None:
-        raise NotFoundError(f"store not found: {store_id}")
-    return tenant
-
-
-def _check_date_range(date_from: date, date_to: date) -> None:
-    if date_from > date_to:
+def _validate_range(date_from: date, date_to: date | None) -> date:
+    """Return the effective end date; a missing ``date_to`` means a single day."""
+    end = date_to if date_to is not None else date_from
+    if end < date_from:
         raise ValidationError(
-            "date_from must be <= date_to",
-            details={"date_from": date_from.isoformat(), "date_to": date_to.isoformat()},
+            "date_to must not be before date_from",
+            details={"date_from": date_from.isoformat(), "date_to": end.isoformat()},
         )
+    return end
 
 
-def _orders_scope(
-    tenant_id: uuid.UUID,
-    store_id: uuid.UUID,
-    status: OrderStatus | None = None,
-) -> list:
-    """Base WHERE clauses shared by every aggregate query."""
-    clauses = [
-        Order.tenant_id == tenant_id,
-        Order.store_id == store_id,
-        Order.deleted_at.is_(None),
-    ]
-    if status is not None:
-        clauses.append(Order.status == status)
-    return clauses
-
-
-def _lines_revenue_stmt(clauses: list) -> Select:
-    """SELECT sum(line_total), sum(cogs_actual) over lines of scoped orders."""
+def _closed_orders_stmt(
+    *, tenant_id: uuid.UUID, store_id: uuid.UUID, date_from: date, date_to: date
+):
     return (
-        select(
-            func.coalesce(func.sum(OrderLine.line_total), 0),
-            func.coalesce(func.sum(OrderLine.cogs_actual), 0),
+        select(Order)
+        .where(
+            Order.tenant_id == tenant_id,
+            Order.store_id == store_id,
+            Order.status == OrderStatus.CLOSED,
+            Order.deleted_at.is_(None),
+            Order.business_date >= date_from,
+            Order.business_date <= date_to,
         )
-        .join(Order, OrderLine.order_id == Order.id)
-        .where(*clauses)
-    )
-
-
-async def _payments_breakdown(
-    session: AsyncSession,
-    clauses: list,
-) -> list[PaymentMethodBreakdown]:
-    """Per-method tender totals over the scoped (closed) orders."""
-    stmt = (
-        select(
-            OrderPayment.method,
-            func.coalesce(func.sum(OrderPayment.amount), 0),
-            func.count(OrderPayment.id),
+        .options(
+            selectinload(Order.lines),
+            selectinload(Order.discounts),
+            selectinload(Order.payments),
         )
-        .join(Order, OrderPayment.order_id == Order.id)
-        .where(*clauses)
-        .group_by(OrderPayment.method)
-        .order_by(OrderPayment.method)
-    )
-    rows = (await session.execute(stmt)).all()
-    return [
-        PaymentMethodBreakdown(method=str(method), amount=Decimal(amount), count=int(count))
-        for method, amount, count in rows
-    ]
-
-
-# ──────────────────────────────────────────────────────────────────────────
-# GET /reports/daily
-# ──────────────────────────────────────────────────────────────────────────
-
-
-async def daily_report(
-    session: AsyncSession,
-    *,
-    tenant_id: uuid.UUID,
-    store_id: uuid.UUID,
-    business_date: date,
-) -> DailyReportResponse:
-    tenant = await _resolve_store_tenant(session, store_id, tenant_id)
-
-    closed = [*_orders_scope(tenant, store_id, OrderStatus.CLOSED), Order.business_date == business_date]
-    refunded = [*_orders_scope(tenant, store_id, OrderStatus.REFUNDED), Order.business_date == business_date]
-
-    revenue, cogs = (await session.execute(_lines_revenue_stmt(closed))).one()
-    order_count = (
-        await session.execute(select(func.count(Order.id)).where(*closed))
-    ).scalar_one()
-    refund_count = (
-        await session.execute(select(func.count(Order.id)).where(*refunded))
-    ).scalar_one()
-    refund_amount, _ = (await session.execute(_lines_revenue_stmt(refunded))).one()
-    payments = await _payments_breakdown(session, closed)
-
-    revenue = Decimal(revenue)
-    cogs = Decimal(cogs)
-    logger.info("reports.daily store_id=%s business_date=%s", store_id, business_date)
-    return DailyReportResponse(
-        store_id=store_id,
-        business_date=business_date,
-        gross_revenue=revenue,
-        order_count=int(order_count),
-        refund_count=int(refund_count),
-        refund_amount=Decimal(refund_amount),
-        cogs_total=cogs,
-        gross_margin=revenue - cogs,
-        payments=payments,
+        .order_by(Order.business_date, Order.closed_at)
     )
 
 
-# ──────────────────────────────────────────────────────────────────────────
-# GET /reports/monthly
-# ──────────────────────────────────────────────────────────────────────────
+def _order_gross_net(order: Order) -> tuple[Decimal, Decimal, Decimal, Decimal]:
+    """Return (gross, net, service_charge, item_qty) for one order.
+
+    ``net`` is what the till actually charged: discount stack + 服務費 —
+    computed by the same ``pos_order_service.amount_due`` the checkout uses.
+    """
+    gross, _discount, charge, due = pos_order_service.amount_due(order)
+    qty = sum((ln.qty for ln in order.lines), Decimal("0"))
+    return gross, due, charge, qty
 
 
-async def monthly_report(
-    session: AsyncSession,
-    *,
-    tenant_id: uuid.UUID,
-    store_id: uuid.UUID,
-    year: int,
-    month: int,
-) -> MonthlyReportResponse:
-    if not 1 <= month <= 12:
-        raise ValidationError("month must be between 1 and 12", details={"month": month})
-    if not 2000 <= year <= 2100:
-        raise ValidationError("year out of range", details={"year": year})
-    tenant = await _resolve_store_tenant(session, store_id, tenant_id)
-
-    first = date(year, month, 1)
-    last = date(year, month, calendar.monthrange(year, month)[1])
-    closed = [
-        *_orders_scope(tenant, store_id, OrderStatus.CLOSED),
-        Order.business_date >= first,
-        Order.business_date <= last,
-    ]
-
-    stmt = (
-        select(
-            Order.business_date,
-            func.coalesce(func.sum(OrderLine.line_total), 0),
-            func.count(func.distinct(Order.id)),
-            func.coalesce(func.sum(OrderLine.cogs_actual), 0),
-        )
-        .join(OrderLine, OrderLine.order_id == Order.id)
-        .where(*closed)
-        .group_by(Order.business_date)
-        .order_by(Order.business_date)
-    )
-    rows = (await session.execute(stmt)).all()
-
-    days: list[MonthlyReportRow] = []
-    total_revenue = _ZERO
-    total_orders = 0
-    total_cogs = _ZERO
-    for bdate, revenue, orders, cogs in rows:
-        revenue = Decimal(revenue)
-        cogs = Decimal(cogs)
-        days.append(
-            MonthlyReportRow(
-                business_date=bdate,
-                revenue=revenue,
-                orders=int(orders),
-                cogs=cogs,
-                margin=revenue - cogs,
-            ),
-        )
-        total_revenue += revenue
-        total_orders += int(orders)
-        total_cogs += cogs
-
-    logger.info("reports.monthly store_id=%s period=%04d-%02d", store_id, year, month)
-    return MonthlyReportResponse(
-        store_id=store_id,
-        year=year,
-        month=month,
-        days=days,
-        total_revenue=total_revenue,
-        total_orders=total_orders,
-        total_cogs=total_cogs,
-        total_margin=total_revenue - total_cogs,
-    )
-
-
-# ──────────────────────────────────────────────────────────────────────────
-# GET /reports/products
-# ──────────────────────────────────────────────────────────────────────────
-
-
-async def products_report(
+async def sales_report(
     session: AsyncSession,
     *,
     tenant_id: uuid.UUID,
     store_id: uuid.UUID,
     date_from: date,
-    date_to: date,
-    limit: int = 20,
-) -> ProductsReportResponse:
-    _check_date_range(date_from, date_to)
-    tenant = await _resolve_store_tenant(session, store_id, tenant_id)
-
-    closed = [
-        *_orders_scope(tenant, store_id, OrderStatus.CLOSED),
-        Order.business_date >= date_from,
-        Order.business_date <= date_to,
-    ]
-    revenue_sum = func.coalesce(func.sum(OrderLine.line_total), 0)
-    stmt = (
-        select(
-            OrderLine.menu_item_id,
-            MenuItem.name,
-            func.coalesce(func.sum(OrderLine.qty), 0),
-            revenue_sum,
-            func.coalesce(func.sum(OrderLine.cogs_actual), 0),
+    date_to: date | None = None,
+) -> SalesReport:
+    end = _validate_range(date_from, date_to)
+    orders = (
+        await session.execute(
+            _closed_orders_stmt(
+                tenant_id=tenant_id, store_id=store_id, date_from=date_from, date_to=end
+            )
         )
-        .join(Order, OrderLine.order_id == Order.id)
-        .join(MenuItem, OrderLine.menu_item_id == MenuItem.id)
-        .where(*closed)
-        .group_by(OrderLine.menu_item_id, MenuItem.name)
-        .order_by(revenue_sum.desc())
-        .limit(limit)
-    )
-    rows = (await session.execute(stmt)).all()
+    ).scalars().all()
 
-    items = [
-        ProductReportRow(
-            menu_item_id=menu_item_id,
-            name=name,
-            qty_sold=Decimal(qty),
-            revenue=Decimal(revenue),
-            cogs=Decimal(cogs),
-            margin=Decimal(revenue) - Decimal(cogs),
-        )
-        for menu_item_id, name, qty, revenue, cogs in rows
+    gross_total = Decimal("0")
+    net_total = Decimal("0")
+    charge_total = Decimal("0")
+    item_total = Decimal("0")
+    pay: dict[str, list] = {}  # method -> [count, amount]
+    for o in orders:
+        gross, net, charge, qty = _order_gross_net(o)
+        gross_total += gross
+        net_total += net
+        charge_total += charge
+        item_total += qty
+        for p in o.payments:
+            slot = pay.setdefault(p.method.value, [0, Decimal("0")])
+            slot[0] += 1
+            slot[1] += p.amount
+
+    order_count = len(orders)
+    avg_ticket = (
+        (net_total / order_count).quantize(_MONEY) if order_count else Decimal("0.00")
+    )
+    payments = [
+        PaymentBreakdown(method=m, count=c, amount=a)
+        for m, (c, a) in sorted(pay.items())
     ]
-    logger.info(
-        "reports.products store_id=%s range=%s..%s rows=%d",
-        store_id, date_from, date_to, len(items),
-    )
-    return ProductsReportResponse(
-        store_id=store_id, date_from=date_from, date_to=date_to, items=items,
-    )
-
-
-# ──────────────────────────────────────────────────────────────────────────
-# GET /reports/period
-# ──────────────────────────────────────────────────────────────────────────
-
-
-async def period_report(
-    session: AsyncSession,
-    *,
-    tenant_id: uuid.UUID,
-    store_id: uuid.UUID,
-    date_from: date,
-    date_to: date,
-    hour_from: int,
-    hour_to: int,
-) -> PeriodReportResponse:
-    _check_date_range(date_from, date_to)
-    if not (0 <= hour_from < hour_to <= 24):
-        raise ValidationError(
-            "hour window must satisfy 0 <= hour_from < hour_to <= 24",
-            details={"hour_from": hour_from, "hour_to": hour_to},
-        )
-    tenant = await _resolve_store_tenant(session, store_id, tenant_id)
-
-    # Asia/Taipei wall-clock hour of opened_at (stored UTC in the DB).
-    local_hour = func.extract("hour", func.timezone("Asia/Taipei", Order.opened_at))
-    clauses = [
-        *_orders_scope(tenant, store_id, OrderStatus.CLOSED),
-        Order.business_date >= date_from,
-        Order.business_date <= date_to,
-        local_hour >= hour_from,
-        local_hour < hour_to,
-    ]
-
-    revenue, _cogs = (await session.execute(_lines_revenue_stmt(clauses))).one()
-    order_count = (
-        await session.execute(select(func.count(Order.id)).where(*clauses))
-    ).scalar_one()
-
-    revenue = Decimal(revenue)
-    count = int(order_count)
-    avg_ticket = (revenue / count).quantize(_CENT4) if count else _ZERO
-    logger.info(
-        "reports.period store_id=%s range=%s..%s hours=%d-%d",
-        store_id, date_from, date_to, hour_from, hour_to,
-    )
-    return PeriodReportResponse(
+    return SalesReport(
         store_id=store_id,
         date_from=date_from,
-        date_to=date_to,
-        hour_from=hour_from,
-        hour_to=hour_to,
-        revenue=revenue,
-        order_count=count,
+        date_to=end,
+        order_count=order_count,
+        item_count=item_total,
+        gross_sales=gross_total,
+        discount_total=gross_total + charge_total - net_total,
+        service_charge_total=charge_total,
+        net_sales=net_total,
         avg_ticket=avg_ticket,
+        payments=payments,
     )
 
 
-# ──────────────────────────────────────────────────────────────────────────
-# GET /reports/reconciliation
-# ──────────────────────────────────────────────────────────────────────────
-
-
-async def reconciliation_report(
+async def top_items(
     session: AsyncSession,
     *,
     tenant_id: uuid.UUID,
     store_id: uuid.UUID,
-    business_date: date,
-) -> ReconciliationReportResponse:
-    tenant = await _resolve_store_tenant(session, store_id, tenant_id)
-    day = Order.business_date == business_date
+    date_from: date,
+    date_to: date | None = None,
+    limit: int = 20,
+) -> list[TopItem]:
+    end = _validate_range(date_from, date_to)
+    rows = (
+        await session.execute(
+            select(
+                OrderLine.menu_item_id,
+                func.sum(OrderLine.qty).label("qty"),
+                func.sum(OrderLine.line_total).label("revenue"),
+            )
+            .join(Order, OrderLine.order_id == Order.id)
+            .where(
+                Order.tenant_id == tenant_id,
+                Order.store_id == store_id,
+                Order.status == OrderStatus.CLOSED,
+                Order.deleted_at.is_(None),
+                Order.business_date >= date_from,
+                Order.business_date <= end,
+            )
+            .group_by(OrderLine.menu_item_id)
+            .order_by(func.sum(OrderLine.qty).desc())
+            .limit(limit)
+        )
+    ).all()
+    if not rows:
+        return []
 
-    # Open orders — money not yet collected. Sum via a LEFT JOIN so an
-    # open order with no lines still shows up (amount 0).
-    open_stmt = (
-        select(
-            Order.id,
-            Order.order_no,
-            func.coalesce(func.sum(OrderLine.line_total), 0),
-            Order.opened_at,
+    ids = [r.menu_item_id for r in rows]
+    names: dict[uuid.UUID, str] = {
+        row.id: str(row.name)
+        for row in (
+            await session.execute(
+                select(MenuItem.id, MenuItem.name).where(MenuItem.id.in_(ids))
+            )
+        ).all()
+    }
+    return [
+        TopItem(
+            menu_item_id=r.menu_item_id,
+            name=names.get(r.menu_item_id),
+            qty=r.qty,
+            revenue=r.revenue,
         )
-        .join(OrderLine, OrderLine.order_id == Order.id, isouter=True)
-        .where(*_orders_scope(tenant, store_id, OrderStatus.OPEN), day)
-        .group_by(Order.id, Order.order_no, Order.opened_at)
-        .order_by(Order.opened_at)
-    )
-    open_orders = [
-        OpenOrderRow(
-            order_id=oid,
-            order_no=order_no,
-            amount=Decimal(amount),
-            opened_at=opened_at.astimezone(_TPE),
-        )
-        for oid, order_no, amount, opened_at in (await session.execute(open_stmt)).all()
+        for r in rows
     ]
 
-    # Refunds — order_no / amount / reason for the day's refunded orders.
-    refund_stmt = (
-        select(
-            Order.order_no,
-            func.coalesce(func.sum(OrderLine.line_total), 0),
-            Order.refund_reason,
+
+async def orders_csv(
+    session: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    store_id: uuid.UUID,
+    date_from: date,
+    date_to: date | None = None,
+) -> str:
+    """One row per closed order — the bookkeeper's reconciliation export."""
+    end = _validate_range(date_from, date_to)
+    orders = (
+        await session.execute(
+            _closed_orders_stmt(
+                tenant_id=tenant_id, store_id=store_id, date_from=date_from, date_to=end
+            )
         )
-        .join(OrderLine, OrderLine.order_id == Order.id, isouter=True)
-        .where(*_orders_scope(tenant, store_id, OrderStatus.REFUNDED), day)
-        .group_by(Order.id, Order.order_no, Order.refund_reason)
-        .order_by(Order.order_no)
-    )
-    refunds = [
-        RefundRow(order_no=order_no, amount=Decimal(amount), reason=reason)
-        for order_no, amount, reason in (await session.execute(refund_stmt)).all()
-    ]
+    ).scalars().all()
 
-    closed = [*_orders_scope(tenant, store_id, OrderStatus.CLOSED), day]
-    payments = await _payments_breakdown(session, closed)
-    cash_expected = next(
-        (p.amount for p in payments if p.method == PaymentMethod.CASH.value),
-        _ZERO,
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(
+        [
+            "order_no",
+            "business_date",
+            "closed_at_tpe",
+            "order_type",
+            "channel",
+            "item_qty",
+            "gross",
+            "discount",
+            "service_charge",
+            "net",
+            "payments",
+        ]
     )
+    for o in orders:
+        gross, net, charge, qty = _order_gross_net(o)
+        closed = o.closed_at.astimezone(_TPE).isoformat() if o.closed_at else ""
+        payments = ";".join(
+            f"{p.method.value}:{p.amount}" for p in sorted(o.payments, key=lambda x: x.method.value)
+        )
+        writer.writerow(
+            [
+                o.order_no,
+                o.business_date.isoformat(),
+                closed,
+                o.order_type.value,
+                o.channel.value,
+                str(qty),
+                str(gross),
+                str(gross + charge - net),
+                str(charge),
+                str(net),
+                payments,
+            ]
+        )
+    return buf.getvalue()
 
-    logger.info(
-        "reports.reconciliation store_id=%s business_date=%s open=%d refunds=%d",
-        store_id, business_date, len(open_orders), len(refunds),
-    )
-    return ReconciliationReportResponse(
+
+async def hourly_report(
+    session: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    store_id: uuid.UUID,
+    date_from: date,
+    date_to: date | None = None,
+) -> HourlyReport:
+    """時段分析 — 24 hour-of-day buckets (Asia/Taipei wall clock), from
+    ``closed_at`` (the instant the till actually charged the customer)."""
+    end = _validate_range(date_from, date_to)
+    orders = (
+        await session.execute(
+            _closed_orders_stmt(
+                tenant_id=tenant_id, store_id=store_id, date_from=date_from, date_to=end
+            )
+        )
+    ).scalars().all()
+
+    buckets: dict[int, list] = {h: [0, Decimal("0")] for h in range(24)}
+    for o in orders:
+        if o.closed_at is None:  # pragma: no cover - CLOSED orders always have one
+            continue
+        hour = o.closed_at.astimezone(_TPE).hour
+        _gross, net, _charge, _qty = _order_gross_net(o)
+        slot = buckets[hour]
+        slot[0] += 1
+        slot[1] += net
+
+    return HourlyReport(
         store_id=store_id,
-        business_date=business_date,
-        open_orders=open_orders,
-        refunds=refunds,
-        payments=payments,
-        cash_expected=cash_expected,
+        date_from=date_from,
+        date_to=end,
+        slices=[
+            HourlySlice(hour=h, order_count=c, net_sales=amt)
+            for h, (c, amt) in sorted(buckets.items())
+        ],
     )
 
 
-__all__ = [
-    "daily_report",
-    "monthly_report",
-    "period_report",
-    "products_report",
-    "reconciliation_report",
-]
+async def channel_report(
+    session: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    store_id: uuid.UUID,
+    date_from: date,
+    date_to: date | None = None,
+) -> ChannelReport:
+    """通路分佈 — 內用/外帶/外送 (``Order.order_type``) revenue share."""
+    end = _validate_range(date_from, date_to)
+    orders = (
+        await session.execute(
+            _closed_orders_stmt(
+                tenant_id=tenant_id, store_id=store_id, date_from=date_from, date_to=end
+            )
+        )
+    ).scalars().all()
+
+    buckets: dict[str, list] = {}
+    total = Decimal("0")
+    for o in orders:
+        _gross, net, _charge, _qty = _order_gross_net(o)
+        slot = buckets.setdefault(o.order_type.value, [0, Decimal("0")])
+        slot[0] += 1
+        slot[1] += net
+        total += net
+
+    slices = [
+        ChannelSlice(
+            order_type=t,
+            order_count=c,
+            net_sales=amt,
+            share=(amt / total).quantize(Decimal("0.0001")) if total else Decimal("0"),
+        )
+        for t, (c, amt) in sorted(buckets.items())
+    ]
+    return ChannelReport(store_id=store_id, date_from=date_from, date_to=end, net_sales=total, slices=slices)
+
+
+async def hq_dashboard(
+    session: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    date_from: date,
+    date_to: date | None = None,
+) -> HqDashboard:
+    """總部多店儀表板 (#42): every active store under the tenant, ranked by
+    net_sales for the range, plus the tenant-wide total.
+
+    Reuses the same per-order ``amount_due`` money math as ``sales_report`` —
+    a store's row here always reconciles with what ``/reports/sales`` returns
+    for that store alone. One query loads every store's CLOSED orders for the
+    range (cheap at today's scale: a handful of stores x a day is still only
+    hundreds of orders); if this ever needs month-range scale across many
+    stores, precompute from ``mv_daily_pnl`` instead like the module docstring
+    already flags for ``sales_report``.
+    """
+    end = _validate_range(date_from, date_to)
+    stores = (
+        await session.execute(
+            select(Store)
+            .where(Store.tenant_id == tenant_id, Store.is_active.is_(True), Store.deleted_at.is_(None))
+            .order_by(Store.name)
+        )
+    ).scalars().all()
+    if not stores:
+        return HqDashboard(
+            tenant_id=tenant_id,
+            date_from=date_from,
+            date_to=end,
+            store_count=0,
+            total_order_count=0,
+            total_net_sales=Decimal("0"),
+            stores=[],
+        )
+
+    store_ids = [s.id for s in stores]
+    orders = (
+        await session.execute(
+            select(Order)
+            .where(
+                Order.tenant_id == tenant_id,
+                Order.store_id.in_(store_ids),
+                Order.status == OrderStatus.CLOSED,
+                Order.deleted_at.is_(None),
+                Order.business_date >= date_from,
+                Order.business_date <= end,
+            )
+            .options(selectinload(Order.lines), selectinload(Order.discounts), selectinload(Order.payments))
+        )
+    ).scalars().all()
+
+    totals: dict[uuid.UUID, list] = {sid: [0, Decimal("0"), Decimal("0")] for sid in store_ids}
+    for o in orders:
+        gross, net, _charge, _qty = _order_gross_net(o)
+        slot = totals[o.store_id]
+        slot[0] += 1
+        slot[1] += gross
+        slot[2] += net
+
+    slices = []
+    for s in stores:
+        count, gross, net = totals[s.id]
+        avg = (net / count).quantize(_MONEY) if count else Decimal("0.00")
+        slices.append(
+            StoreSlice(
+                store_id=s.id, store_name=s.name, order_count=count, gross_sales=gross, net_sales=net, avg_ticket=avg
+            )
+        )
+    slices.sort(key=lambda sl: sl.net_sales, reverse=True)
+
+    return HqDashboard(
+        tenant_id=tenant_id,
+        date_from=date_from,
+        date_to=end,
+        store_count=len(stores),
+        total_order_count=sum(sl.order_count for sl in slices),
+        total_net_sales=sum((sl.net_sales for sl in slices), Decimal("0")),
+        stores=slices,
+    )
+
+
+__all__ = ["channel_report", "hourly_report", "hq_dashboard", "orders_csv", "sales_report", "top_items"]

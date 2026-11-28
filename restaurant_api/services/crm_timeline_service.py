@@ -103,7 +103,7 @@ async def _orders(
                 type="order",
                 occurred_at=order.opened_at,
                 title=f"訂單 {order.order_no} ({order.status.value})",
-                detail=f"service_type={order.service_type.value}",
+                detail=f"order_type={order.order_type.value} channel={order.channel.value}",
                 ref_id=order.id,
                 amount=Decimal(amount),
             )

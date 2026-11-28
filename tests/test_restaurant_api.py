@@ -36,9 +36,11 @@ def test_root_endpoint():
 def test_models_metadata_has_30_tables():
     """18 core + 5 closed-loop + 2 (reservations + walk_in_queue) + 1 national
     + 4 marketing-campaign (wheel-spin lottery) + 1 stored-value + 1 referral
-    + 1 UGC + 4 POS-parity (dining tables + modifier groups, docs/13)
-    + 5 CRM relationship layer (notes/tasks/tags/links/interactions, docs/14)
-    = 42 total."""
+    + 1 UGC + 2 POS floor plan (dining_tables + table_sessions)
+    + 1 POS real-time (order_events)
+    + 4 P7.3 modifiers/combo (modifier_groups, modifier_options,
+    order_line_modifiers, combo_components)
+    + 1 自動折扣規則 (discount_rules) = 41 total."""
     from restaurant_api.models import Base
 
     expected = {
@@ -83,12 +85,19 @@ def test_models_metadata_has_30_tables():
         "referrals",
         # UGC (打卡 / 評論換獎) (1)
         "ugc_submissions",
-        # POS parity — 桌位 + 商品客製 (4, docs/13 G2-G3)
+        # POS floor plan — P1 (2)
         "dining_tables",
+        "table_sessions",
+        # POS real-time floor event stream — P1.5 (1)
+        "order_events",
+        # 口味選項組/加價購 + 套餐組合 — P7.3 (4)
         "modifier_groups",
         "modifier_options",
-        "menu_item_modifier_groups",
-        # CRM relationship layer — 對標 Twenty CRM (5, docs/14)
+        "order_line_modifiers",
+        "combo_components",
+        # 自動折扣規則 — P7 #10 (1)
+        "discount_rules",
+        # CRM 關係層 — 對標 Twenty CRM (5, docs/29)
         "customer_notes",
         "customer_tasks",
         "customer_tags",
@@ -97,7 +106,7 @@ def test_models_metadata_has_30_tables():
     }
     actual = set(Base.metadata.tables.keys())
     assert actual == expected, f"missing: {expected - actual}; extra: {actual - expected}"
-    assert len(Base.metadata.tables) == 42
+    assert len(Base.metadata.tables) == 46
 
 
 def test_money_columns_are_numeric_14_4():

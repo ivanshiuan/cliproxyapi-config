@@ -1,6 +1,6 @@
 """crm_relationship_layer
 
-CRM relationship layer benchmarked on Twenty CRM (docs/14):
+CRM relationship layer benchmarked on Twenty CRM (docs/29):
 
 - ``customer_notes``        -- authored, timestamped notes per customer
 - ``customer_tasks``        -- follow-up tasks (assignee / due / status)
@@ -9,7 +9,7 @@ CRM relationship layer benchmarked on Twenty CRM (docs/14):
 - ``customer_interactions`` -- logged touchpoints feeding the timeline
 
 Revision ID: c4e9b2d71a05
-Revises: a7c31f08d442
+Revises: b7d2e9a41f05
 Create Date: 2026-11-25 09:00:00.000000+08:00
 
 """
@@ -23,7 +23,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "c4e9b2d71a05"
-down_revision: str | Sequence[str] | None = "a7c31f08d442"
+down_revision: str | Sequence[str] | None = "b7d2e9a41f05"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

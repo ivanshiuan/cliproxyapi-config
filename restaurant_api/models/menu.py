@@ -1,12 +1,13 @@
-"""Menu — categories, sellable items, and modifier groups (POS-agnostic master)."""
+"""Menu — categories + sellable items (POS-agnostic master)."""
 
 from __future__ import annotations
 
-import enum
 import uuid
+from datetime import time
 from decimal import Decimal
 
-from sqlalchemy import Boolean, Enum, ForeignKey, Index, Integer, String, Text, text
+from sqlalchemy import Boolean, ForeignKey, Index, Integer, Numeric, String, Text, Time, text
+from sqlalchemy import Enum as SQLEnum
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -19,6 +20,7 @@ from .base import (
     TimestampedMixin,
     uuid7,
 )
+from .orders import KitchenStation
 
 
 class MenuCategory(TenantScopedMixin, TimestampedMixin, SoftDeleteMixin, Base):
@@ -109,11 +111,35 @@ class MenuItem(TenantScopedMixin, TimestampedMixin, SoftDeleteMixin, Base):
     )
     external_pos_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     pos_source: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 廚房自動分站: which KDS lane a line for this item lands on by default.
+    # NULL falls back to "kitchen" (see pos_order_service._resolve_kitchen_station).
+    # An explicit station on the add-line request still wins over this.
+    default_kitchen_station: Mapped[KitchenStation | None] = mapped_column(
+        SQLEnum(KitchenStation, name="kitchen_station", native_enum=False, length=16),
+        nullable=True,
+    )
+    # 時段菜單: local (Asia/Taipei) wall-clock window this item is orderable in.
+    # Both NULL = always available. available_start_time > available_end_time
+    # means the window wraps past midnight (e.g. 宵夜 21:00-02:00).
+    available_start_time: Mapped[time | None] = mapped_column(Time, nullable=True)
+    available_end_time: Mapped[time | None] = mapped_column(Time, nullable=True)
+    # 多語系菜單: {"en": {"name": "...", "description": "..."}, "ja": {...}}.
+    # Structured (staff-entered) rather than live AI translation — see
+    # docs/22 #29: same "rule-based first" precedent as #21's recommendations.
+    # Missing language/field falls back to the zh-Hant name/description.
+    translations: Mapped[dict[str, dict[str, str]]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=dict,
+        server_default="{}",
+    )
 
     category: Mapped[MenuCategory | None] = relationship(back_populates="items")
-    modifier_links: Mapped[list[MenuItemModifierGroup]] = relationship(
+    modifier_groups: Mapped[list[ModifierGroup]] = relationship(
         back_populates="menu_item",
+        cascade="all, delete-orphan",
         passive_deletes=True,
+        order_by="ModifierGroup.sort_order",
     )
 
     __table_args__ = (
@@ -135,20 +161,11 @@ class MenuItem(TenantScopedMixin, TimestampedMixin, SoftDeleteMixin, Base):
     )
 
 
-class ModifierSelectionType(enum.StrEnum):
-    """How many options a customer picks from a modifier group."""
-
-    SINGLE = "single"  # radio — exactly one (甜度、冰量、熟度)
-    MULTI = "multi"  # checkboxes — zero or more, bounded by min/max (加料)
-
-
 class ModifierGroup(TenantScopedMixin, TimestampedMixin, SoftDeleteMixin, Base):
-    """A reusable customisation group (甜度 / 冰量 / 加料 / 醬料).
+    """口味選項組 — a set of choices attached to one menu item.
 
-    Groups are defined once and linked to any number of menu items through
-    ``menu_item_modifier_groups`` so a "甜度" group is maintained in one
-    place. ``min_select`` / ``max_select`` bound MULTI groups; a SINGLE
-    group with ``is_required=True`` is the classic mandatory radio.
+    e.g. 甜度 (min_select=max_select=1, required single choice) or
+    加料 (min_select=0, max_select=3, optional multi-pick add-ons).
     """
 
     __tablename__ = "modifier_groups"
@@ -158,66 +175,33 @@ class ModifierGroup(TenantScopedMixin, TimestampedMixin, SoftDeleteMixin, Base):
         primary_key=True,
         default=uuid7,
     )
-    store_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("stores.id", ondelete="RESTRICT"),
-        nullable=True,
+    menu_item_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("menu_items.id", ondelete="CASCADE"),
+        nullable=False,
         index=True,
     )
     name: Mapped[str] = mapped_column(String, nullable=False)
-    selection_type: Mapped[ModifierSelectionType] = mapped_column(
-        # values_callable: persist the StrEnum *values* ("single"/"multi") —
-        # the migrated PG enum labels are lowercase; SQLAlchemy's default of
-        # persisting member *names* ("SINGLE") would fail on every bind/fetch.
-        Enum(
-            ModifierSelectionType,
-            name="modifier_selection_type",
-            values_callable=lambda e: [m.value for m in e],
-        ),
-        nullable=False,
-        default=ModifierSelectionType.SINGLE,
-        server_default="single",
-    )
-    is_required: Mapped[bool] = mapped_column(
-        Boolean,
-        nullable=False,
-        default=False,
-        server_default="false",
-    )
-    min_select: Mapped[int] = mapped_column(
-        Integer,
-        nullable=False,
-        default=0,
-        server_default="0",
-    )
-    # NULL = unbounded (multi). For SINGLE groups the service layer treats
-    # max_select as 1 regardless of what's stored.
-    max_select: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    sort_order: Mapped[int] = mapped_column(
-        Integer,
-        nullable=False,
-        default=0,
-        server_default="0",
-    )
-    is_active: Mapped[bool] = mapped_column(
-        Boolean,
-        nullable=False,
-        default=True,
-        server_default="true",
-    )
+    min_select: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    max_select: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
 
+    menu_item: Mapped[MenuItem] = relationship(back_populates="modifier_groups")
     options: Mapped[list[ModifierOption]] = relationship(
         back_populates="group",
+        cascade="all, delete-orphan",
         passive_deletes=True,
         order_by="ModifierOption.sort_order",
     )
-    item_links: Mapped[list[MenuItemModifierGroup]] = relationship(
-        back_populates="group",
-        passive_deletes=True,
-    )
 
 
-class ModifierOption(TenantScopedMixin, TimestampedMixin, Base):
-    """One choice inside a modifier group (微糖 / 珍珠 +10 / 五分熟)."""
+class ModifierOption(TenantScopedMixin, TimestampedMixin, SoftDeleteMixin, Base):
+    """One selectable choice within a :class:`ModifierGroup`.
+
+    ``price_delta`` is added to the line's unit price per unit ordered when
+    selected (0 for free choices like 正常糖, positive for paid add-ons like
+    加蛋+10).
+    """
 
     __tablename__ = "modifier_options"
 
@@ -232,73 +216,42 @@ class ModifierOption(TenantScopedMixin, TimestampedMixin, Base):
         index=True,
     )
     name: Mapped[str] = mapped_column(String, nullable=False)
-    price_delta: Mapped[Decimal] = mapped_column(
-        Money,
-        nullable=False,
-        default=Decimal("0"),
-        server_default="0",
-    )
-    sort_order: Mapped[int] = mapped_column(
-        Integer,
-        nullable=False,
-        default=0,
-        server_default="0",
-    )
-    is_available: Mapped[bool] = mapped_column(
-        Boolean,
-        nullable=False,
-        default=True,
-        server_default="true",
-    )
+    price_delta: Mapped[Decimal] = mapped_column(Money, nullable=False, default=Decimal("0"), server_default="0")
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
 
     group: Mapped[ModifierGroup] = relationship(back_populates="options")
 
 
-class MenuItemModifierGroup(TenantScopedMixin, Base):
-    """Link table attaching a modifier group to a menu item (batch reuse)."""
+class ComboComponent(TenantScopedMixin, TimestampedMixin, Base):
+    """套餐組合 — fixed composition: ``combo_item`` bundles ``qty`` of
+    ``component_item`` at no extra charge (already priced into the combo).
 
-    __tablename__ = "menu_item_modifier_groups"
+    When a combo item is added to an order, the order service auto-expands
+    these into zero-price child order lines (see
+    ``pos_order_service._expand_combo``) so the kitchen still gets a ticket
+    per component, routed to that component's own station.
+    """
+
+    __tablename__ = "combo_components"
 
     id: Mapped[uuid.UUID] = mapped_column(
         PG_UUID(as_uuid=True),
         primary_key=True,
         default=uuid7,
     )
-    menu_item_id: Mapped[uuid.UUID] = mapped_column(
+    combo_item_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("menu_items.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )
-    modifier_group_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("modifier_groups.id", ondelete="CASCADE"),
+    component_item_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("menu_items.id", ondelete="RESTRICT"),
         nullable=False,
         index=True,
     )
-    sort_order: Mapped[int] = mapped_column(
-        Integer,
-        nullable=False,
-        default=0,
-        server_default="0",
-    )
-
-    menu_item: Mapped[MenuItem] = relationship(back_populates="modifier_links")
-    group: Mapped[ModifierGroup] = relationship(back_populates="item_links")
-
-    __table_args__ = (
-        Index(
-            "uq_menu_item_modifier_groups_pair",
-            "menu_item_id",
-            "modifier_group_id",
-            unique=True,
-        ),
-    )
+    qty: Mapped[Decimal] = mapped_column(Numeric(12, 4), nullable=False, default=Decimal("1"), server_default="1")
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
 
 
-__all__ = [
-    "MenuCategory",
-    "MenuItem",
-    "MenuItemModifierGroup",
-    "ModifierGroup",
-    "ModifierOption",
-    "ModifierSelectionType",
-]
+__all__ = ["ComboComponent", "MenuCategory", "MenuItem", "ModifierGroup", "ModifierOption"]

@@ -20,7 +20,7 @@ Twenty 的核心不是欄位多，是「打開一個客戶就看到全部來往�
 
 ## 可用在帝國哪個環節（So what）
 - **會員成長**：店長能派跟進任務（客訴回訪、生日禮）、貼標籤（VIP/素食/過敏），會員系統從「集點錢包」升級成關係經營。
-- **系統**：已落地 `/crm/*` 5 表 + 時間軸 API（docs/14，migration `c4e9b2d71a05`）。
+- **系統**：已落地 `/crm/*` 5 表 + 時間軸 API（docs/29，migration `c4e9b2d71a05`）。
 - **行銷敘事**：「唯一把消費 + 忠誠度 + 關係經營放在同一條客戶時間軸上的餐飲系統」。
 
 ## 行動項（Next action）
@@ -34,4 +34,4 @@ Twenty 的核心不是欄位多，是「打開一個客戶就看到全部來往�
 > Custom objects get the same treatment as built-in ones, including API endpoints, views, permissions, and workflow triggers.
 > Licensed under AGPL v3, with GraphQL and REST APIs.
 
-完整對照：`docs/14_twenty_crm_enhancement.md`
+完整對照：`docs/29_twenty_crm_enhancement.md`

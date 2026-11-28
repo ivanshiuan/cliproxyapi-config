@@ -3,7 +3,7 @@
 > Auto-updated by `daily-brief` workflow. Do not edit manually.
 > Manual trigger: GitHub Actions → Daily Brief → Run workflow.
 
-last_run: 2026-07-23 01:22 UTC
+last_run: 2026-09-16 06:28 UTC
 pending_specs: 10
 open_decisions: 0
 
@@ -21,13 +21,13 @@ _(none found in COMMANDER_HANDOFF.md)_
 
 ### Last 7 Commits
 ```
-20a2837 chore(loop): daily brief 2026-07-22 [skip ci]
-c2d3e62 chore(loop): daily brief 2026-07-21 [skip ci]
-a60ef3d chore(loop): daily brief 2026-07-20 [skip ci]
-eea1afe chore(loop): daily brief 2026-07-17 [skip ci]
-d76aebf chore(loop): daily brief 2026-07-16 [skip ci]
-3e38208 chore(loop): update changelog draft [skip ci]
-020985b fix: 用 datetime.UTC alias 修 ruff UP017（morning_brief / draft_changelog）
+9f397fe chore(loop): daily brief 2026-09-16 [skip ci]
+6fba3f8 chore(loop): daily brief 2026-09-15 [skip ci]
+a3ec6e2 chore(loop): daily brief 2026-09-14 [skip ci]
+731ab80 chore(loop): daily brief 2026-09-11 [skip ci]
+d84e61a chore(loop): daily brief 2026-09-10 [skip ci]
+6e4a2cb chore(loop): daily brief 2026-09-09 [skip ci]
+0167b8c chore(loop): daily brief 2026-09-08 [skip ci]
 ```
 
 ### Specs (10 total)
@@ -42,4 +42,4 @@ d76aebf chore(loop): daily brief 2026-07-16 [skip ci]
 - `stock_intake_router`
 - `uniform_invoice_validator`
 
-*2026-07-23 01:22 UTC / 09:22 Taipei*
+*2026-09-16 06:28 UTC / 14:28 Taipei*

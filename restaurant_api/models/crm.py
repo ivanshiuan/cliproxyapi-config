@@ -9,7 +9,7 @@ Upgrades the loyalty-only member model into a relationship-management CRM:
 
 The unified customer **timeline** is not a table: ``services/crm_timeline_service``
 merges orders / points / stored value / referrals plus this module's notes,
-tasks and interactions into one chronological feed. See docs/14.
+tasks and interactions into one chronological feed. See docs/29.
 """
 
 from __future__ import annotations
