@@ -184,6 +184,9 @@ class OrderVoidRequest(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     reason: str = Field(min_length=1, max_length=200)
+    # Voiding is sensitive (restores stock, drops revenue). Same gate as refund:
+    # POS staff whose role lacks the permission supply a manager PIN here.
+    override: ManagerOverride | None = None
 
 
 class OrderRefundRequest(BaseModel):
@@ -313,8 +316,9 @@ class OrderRefundResponse(BaseModel):
     order: OrderResponse
     refunded_at: datetime  # Asia/Taipei
     refund_reason: str
-    authorized_by: UUID
-    authorized_via: Literal["self", "override"]
+    # None when an admin (店長後台, no employee row) authorized the refund.
+    authorized_by: UUID | None
+    authorized_via: Literal["self", "override", "admin"]
     refund_total: Decimal  # sum of all reversed tenders (positive number)
     cash_refunded: Decimal  # leaves the till → shows up as cash_drawer cash_refunds
     stored_value_refunded: Decimal  # credited back to the member wallet(s)

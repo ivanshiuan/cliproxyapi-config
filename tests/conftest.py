@@ -133,6 +133,7 @@ async def client(db_session: AsyncSession) -> AsyncIterator[Any]:
 
     from restaurant_api.api.auth import AdminPrincipal, require_admin
     from restaurant_api.api.deps import get_db
+    from restaurant_api.api.staff_auth import require_staff
 
     async def _override() -> AsyncIterator[AsyncSession]:
         yield db_session
@@ -142,6 +143,8 @@ async def client(db_session: AsyncSession) -> AsyncIterator[Any]:
     # default so the new gate doesn't 401 hundreds of green tests. The
     # auth-specific tests use ``anon_client`` (no override) to exercise the gate.
     app.dependency_overrides[require_admin] = lambda: AdminPrincipal()
+    # Same for the cookie-OR-POS-token gate on /orders (admin identity).
+    app.dependency_overrides[require_staff] = lambda: AdminPrincipal()
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
         yield c

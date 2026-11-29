@@ -34,6 +34,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from ..api.errors import ConflictError, NotFoundError, ValidationError
+from ..api.pos_auth import PosPrincipal
+from ..api.staff_auth import StaffPrincipal
 from ..config import get_settings
 from ..integrations.line import LineMessage
 from ..models import (
@@ -80,7 +82,6 @@ from .streak_service import compute_visit_streak, streak_multiplier
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from ..api.pos_auth import PosPrincipal
     from ..integrations.line import LineMessenger
 
 logger = logging.getLogger("restaurant_api.services.orders")
@@ -123,6 +124,62 @@ async def _load_order_with_relations(
     if order is None or order.deleted_at is not None:
         raise NotFoundError(f"order not found: {order_id}")
     return order
+
+
+async def ensure_order_access(
+    session: AsyncSession,
+    order_id: uuid.UUID,
+    staff: StaffPrincipal,
+) -> None:
+    """Gate a per-order endpoint on the caller's store scope.
+
+    Admin (店長後台) is unrestricted. A POS employee only reaches orders of
+    their own store; an order of another store is reported as **404**, the same
+    as a nonexistent id, so the API never confirms that a foreign order exists.
+    A missing / soft-deleted order is 404 for everyone.
+    """
+    row = (
+        await session.execute(
+            select(Order.store_id, Order.deleted_at).where(Order.id == order_id)
+        )
+    ).one_or_none()
+    if row is None or row.deleted_at is not None:
+        raise NotFoundError(f"order not found: {order_id}")
+    if isinstance(staff, PosPrincipal) and staff.store_id != row.store_id:
+        raise NotFoundError(f"order not found: {order_id}")
+
+
+async def _authorize_order_sensitive(
+    session: AsyncSession,
+    order: Order,
+    *,
+    staff: StaffPrincipal,
+    override_employee_id: uuid.UUID | None,
+    override_pin: str | None,
+) -> tuple[uuid.UUID | None, str]:
+    """Decide who authorized a money-moving action (void / refund).
+
+    Returns ``(actor_id, via)``:
+      - admin (店長後台 cookie): already the highest authority → ``(None,
+        "admin")``. ``audit_log.actor_id`` is an FK to ``employees`` and the
+        shared-passcode admin has no employee row, so the actor is NULL and
+        ``via="admin"`` in the audit ``after`` payload records who it was.
+      - POS employee: ``authorize_sensitive`` (own role, else manager-override
+        PIN, else 403). A token from another store holds no authority here.
+    """
+    if not isinstance(staff, PosPrincipal):
+        return None, "admin"
+    principal: PosPrincipal | None = staff
+    if principal.store_id != order.store_id:
+        principal = None
+    return await pos_auth_service.authorize_sensitive(
+        session,
+        tenant_id=order.tenant_id,
+        principal=principal,
+        action=SensitiveAction.VOID_LINE,
+        override_employee_id=override_employee_id,
+        override_pin=override_pin,
+    )
 
 
 async def _resolve_tenant_from_store(
@@ -768,9 +825,24 @@ async def void_order(
     order_id: uuid.UUID,
     tenant_id: uuid.UUID,
     reason: str,
+    *,
+    staff: StaffPrincipal,
+    override_employee_id: uuid.UUID | None = None,
+    override_pin: str | None = None,
 ) -> OrderResponse:
-    """Void an order. Writes reversing stock_movements; never touches existing rows."""
+    """Void an order. Writes reversing stock_movements; never touches existing rows.
+
+    Sensitive (restores stock, drops revenue): gated exactly like refund — see
+    ``_authorize_order_sensitive``. The authorizer is the audit ``actor_id``.
+    """
     order = await _load_order_with_relations(session, order_id, tenant_id)
+    actor_id, via = await _authorize_order_sensitive(
+        session,
+        order,
+        staff=staff,
+        override_employee_id=override_employee_id,
+        override_pin=override_pin,
+    )
     if order.status == OrderStatus.VOIDED:
         raise ConflictError(
             "order is already voided",
@@ -811,6 +883,7 @@ async def void_order(
                 ),
             )
 
+    before_status = order.status.value
     order.status = OrderStatus.VOIDED  # type: ignore[assignment]
     # closed_at is preserved per spec — voiding a closed order keeps the close time.
     if order.notes:
@@ -819,9 +892,25 @@ async def void_order(
         order.notes = f"[void] {reason}"  # type: ignore[assignment]
     await session.flush()
 
+    await audit(
+        session,
+        action="order.voided",
+        tenant_id=order.tenant_id,
+        store_id=order.store_id,
+        actor_id=actor_id,
+        target=("orders", order.id),
+        before={"status": before_status},
+        after={
+            "status": OrderStatus.VOIDED.value,
+            "authorized_via": via,
+            "stock_reversals": len(line_ids),
+        },
+        reason=reason,
+    )
+
     logger.info(
-        "order.voided order_id=%s reversals=%d reason=%s",
-        order.id, len(line_ids), reason,
+        "order.voided order_id=%s reversals=%d via=%s reason=%s",
+        order.id, len(line_ids), via, reason,
     )
     # Reload to pick up the new movements when the caller asks (not strictly
     # needed for the response shape, but keeps the session in a fresh state).
@@ -870,7 +959,7 @@ async def refund_order(
     tenant_id: uuid.UUID,
     *,
     reason: str,
-    principal: PosPrincipal | None,
+    staff: StaffPrincipal,
     override_employee_id: uuid.UUID | None = None,
     override_pin: str | None = None,
 ) -> OrderRefundResponse:
@@ -902,7 +991,9 @@ async def refund_order(
       issued the response + audit carry ``invoice_action_required=True``.
     Scope: full refund only — partial refunds are a later phase.
     Auth: gated like 退菜 (``SensitiveAction.VOID_LINE``) via
-      ``authorize_sensitive``; the authorizer is the audit ``actor_id``.
+      ``authorize_sensitive``; the authorizer is the audit ``actor_id``. An
+      admin (店長後台) is pre-authorized with ``actor_id=None`` (no employee
+      row to point the FK at) and ``authorized_via="admin"``.
     """
     # Row-lock the header first so two terminals can't both pass the status
     # check and double-refund. populate_existing guards against a stale
@@ -926,15 +1017,10 @@ async def refund_order(
         )
         raise ConflictError(msg, details={"current_status": order.status.value})
 
-    # A POS token from another store holds no authority over this order — fall
-    # back to requiring a manager override.
-    if principal is not None and principal.store_id != order.store_id:
-        principal = None
-    actor_id, via = await pos_auth_service.authorize_sensitive(
+    actor_id, via = await _authorize_order_sensitive(
         session,
-        tenant_id=order.tenant_id,
-        principal=principal,
-        action=SensitiveAction.VOID_LINE,
+        order,
+        staff=staff,
         override_employee_id=override_employee_id,
         override_pin=override_pin,
     )
@@ -1137,6 +1223,7 @@ def _compute_net_revenue(order: Order) -> Decimal:
 __all__ = [
     "close_order",
     "create_order",
+    "ensure_order_access",
     "get_order",
     "order_to_response",
     "refund_order",

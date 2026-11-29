@@ -19,6 +19,7 @@ import pytest_asyncio  # type: ignore[import-not-found]
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from restaurant_api.api.auth import COOKIE_NAME, make_session_token
 from restaurant_api.api.deps import get_current_tenant_id, get_db, get_line_messenger
 from restaurant_api.api.pos_auth import PosPrincipal, make_pos_token
 from restaurant_api.config import get_settings
@@ -111,6 +112,16 @@ async def customer(db_session: AsyncSession, seed_tenant: Tenant) -> Customer:
     return c
 
 
+def _admin() -> dict[str, str]:
+    """Admin (店長後台) session cookie — for the setup/inspection calls.
+
+    ``/orders`` now requires a login and this module keeps the REAL ``require_staff``
+    live (the refund tests are about *who* is authorized), so setup calls pass the
+    admin cookie per request rather than via a client-wide override.
+    """
+    return {"Cookie": f"{COOKIE_NAME}={make_session_token(get_settings())}"}
+
+
 def _bearer(emp: Employee) -> dict[str, str]:
     assert emp.store_id is not None
     token = make_pos_token(
@@ -141,13 +152,13 @@ async def _create_order(
         body["customer_id"] = str(customer_id)
     if invoice_number is not None:
         body["invoice_number"] = invoice_number
-    r = await client.post("/orders", json=body)
+    r = await client.post("/orders", json=body, headers=_admin())
     assert r.status_code == 201, r.text
     return r.json()["id"]
 
 
 async def _close(client: httpx.AsyncClient, order_id: str) -> None:
-    r = await client.post(f"/orders/{order_id}/close", json={})
+    r = await client.post(f"/orders/{order_id}/close", json={}, headers=_admin())
     assert r.status_code == 200, r.text
 
 
@@ -553,7 +564,7 @@ async def test_refund_voided_order_is_409(
     client: httpx.AsyncClient, seed_store: Store, seed_menu_item: MenuItem, manager: Employee
 ) -> None:
     oid = await _closed_order(client, seed_store, seed_menu_item, total="300", payments=[("cash", "300")])
-    assert (await client.post(f"/orders/{oid}/void", json={"reason": "打錯單"})).status_code == 200
+    assert (await client.post(f"/orders/{oid}/void", json={"reason": "打錯單"}, headers=_admin())).status_code == 200
 
     r = await _refund(client, oid, auth=manager)
 
@@ -575,7 +586,7 @@ async def test_double_refund_is_409_and_moves_no_more_money(
 
     assert r.status_code == 409
     assert r.json()["error"]["details"]["current_status"] == "refunded"
-    order = (await client.get(f"/orders/{oid}")).json()
+    order = (await client.get(f"/orders/{oid}", headers=_admin())).json()
     assert len(order["payments"]) == 2  # original + one reversal, not two
 
 
@@ -585,10 +596,10 @@ async def test_void_after_refund_is_409(
     oid = await _closed_order(client, seed_store, seed_menu_item, total="300", payments=[("cash", "300")])
     assert (await _refund(client, oid, auth=manager)).status_code == 200
 
-    r = await client.post(f"/orders/{oid}/void", json={"reason": "再作廢"})
+    r = await client.post(f"/orders/{oid}/void", json={"reason": "再作廢"}, headers=_admin())
 
     assert r.status_code == 409
-    assert (await client.get(f"/orders/{oid}")).json()["status"] == "refunded"
+    assert (await client.get(f"/orders/{oid}", headers=_admin())).json()["status"] == "refunded"
 
 
 @pytest.mark.parametrize("reason", [None, ""])
@@ -611,15 +622,15 @@ async def test_refund_requires_reason_422(
 # ──────────────────────────────────────────────────────────────────────────
 
 
-async def test_refund_without_any_authority_is_403_and_order_unchanged(
+async def test_refund_without_any_login_is_401_and_order_unchanged(
     client: httpx.AsyncClient, seed_store: Store, seed_menu_item: MenuItem
 ) -> None:
     oid = await _closed_order(client, seed_store, seed_menu_item, total="300", payments=[("cash", "300")])
 
     r = await _refund(client, oid)
 
-    assert r.status_code == 403
-    assert (await client.get(f"/orders/{oid}")).json()["status"] == "closed"
+    assert r.status_code == 401  # no cookie, no POS token: rejected at the login gate
+    assert (await client.get(f"/orders/{oid}", headers=_admin())).json()["status"] == "closed"
 
 
 async def test_staff_token_without_override_is_403(
@@ -644,7 +655,7 @@ async def test_wrong_override_pin_is_403(
     r = await _refund(client, oid, auth=staff, override={"employee_id": str(manager.id), "pin": "000000"})
 
     assert r.status_code == 403
-    assert (await client.get(f"/orders/{oid}")).json()["status"] == "closed"
+    assert (await client.get(f"/orders/{oid}", headers=_admin())).json()["status"] == "closed"
 
 
 async def test_manager_override_audits_manager_as_actor(
@@ -751,7 +762,7 @@ async def test_refund_does_not_restore_stock(
     manager: Employee,
 ) -> None:
     oid = await _closed_order(client, seed_store, seed_menu_item, total="300", payments=[("cash", "300")])
-    line_ids = [uuid.UUID(ln["id"]) for ln in (await client.get(f"/orders/{oid}")).json()["lines"]]
+    line_ids = [uuid.UUID(ln["id"]) for ln in (await client.get(f"/orders/{oid}", headers=_admin())).json()["lines"]]
 
     def _count_stmt() -> Any:
         return select(func.count()).select_from(StockMovement).where(

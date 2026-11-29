@@ -22,6 +22,7 @@ import pytest_asyncio  # type: ignore[import-not-found]
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from restaurant_api.api.auth import AdminPrincipal, require_admin
 from restaurant_api.api.deps import get_current_tenant_id, get_db
 from restaurant_api.main import app
 from restaurant_api.models import (
@@ -65,6 +66,8 @@ async def client(
         return seed_tenant.id
 
     app.dependency_overrides[get_db] = _override_db
+
+    app.dependency_overrides[require_admin] = lambda: AdminPrincipal()  # /crm is admin-gated
     app.dependency_overrides[get_current_tenant_id] = _override_tenant
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:

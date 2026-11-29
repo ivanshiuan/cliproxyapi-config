@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Query, Request, status
+from fastapi import APIRouter, Depends, Query, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import AwareDatetime
 
-from ..api.auth import Admin
+from ..api.auth import require_admin
 from ..api.deps import DbSession, Messenger, TenantId
 from ..api.errors import DomainError, ErrorBody, domain_error_handler
 from ..models import CustomerTaskStatus
@@ -38,7 +38,10 @@ from ..schemas.crm import (
 )
 from ..services import crm_service, crm_timeline_service
 
-router = APIRouter(prefix="/crm", tags=["crm"])
+# 客戶個資 (備註/任務/標籤/接觸/時間軸): the whole router is 店長-only. A
+# router-level dependency means no endpoint — including future ones — can be
+# added without the gate.
+router = APIRouter(prefix="/crm", tags=["crm"], dependencies=[Depends(require_admin)])
 
 # Module-level Query() singletons (ruff B008 avoidance, FastAPI metadata kept).
 _Q_STATUS = Query(default=None)
@@ -232,7 +235,6 @@ async def delete_tag_endpoint(
     summary="對貼此標籤的客人發 LINE 分眾推播 (需店長登入; 無 LINE → skipped_no_line)",
 )
 async def broadcast_tag_endpoint(
-    _admin: Admin,
     tag_id: uuid.UUID,
     payload: TagBroadcastRequest,
     session: DbSession,
