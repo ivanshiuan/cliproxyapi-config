@@ -721,15 +721,20 @@ def _compute_points_earned(net_revenue: Decimal, tier: CustomerTier) -> Decimal:
     return raw.quantize(Decimal("1"), rounding=ROUND_HALF_UP)
 
 
-async def _accrue_points_and_notify(
+async def accrue_points_and_notify(
     session: AsyncSession,
     *,
     order: Order,
     net_revenue: Decimal,
     closed_dt: datetime,
     messenger: LineMessenger | None,
-) -> None:
-    """Write the points ledger row, bump customer aggregates, push LINE."""
+) -> Decimal:
+    """Write the points ledger row, bump customer aggregates, push LINE.
+
+    Returns the points awarded for this order (``0`` when the customer is gone
+    or the order earned nothing). NOT idempotent by itself — POS callers go
+    through ``pos_order_service._settle_member_loyalty`` which guards that.
+    """
     assert order.customer_id is not None  # caller guards this
     customer = await session.get(Customer, order.customer_id)
     if customer is None or customer.tenant_id != order.tenant_id:
@@ -740,7 +745,7 @@ async def _accrue_points_and_notify(
             "order.close.customer_missing order_id=%s customer_id=%s",
             order.id, order.customer_id,
         )
-        return
+        return Decimal("0")
 
     base_points = _compute_points_earned(net_revenue, customer.tier)
     # 連續回訪 streak bonus — multiply the tier-rated points by the member's
@@ -818,6 +823,11 @@ async def _accrue_points_and_notify(
                 "order.close.line_push_failed order_id=%s err=%s",
                 order.id, exc,
             )
+    return points
+
+
+# Backwards-compatible private alias (existing callers keep working).
+_accrue_points_and_notify = accrue_points_and_notify
 
 
 async def void_order(
@@ -1201,7 +1211,7 @@ async def refund_order(
 # ──────────────────────────────────────────────────────────────────────────
 
 
-def _compute_net_revenue(order: Order) -> Decimal:
+def compute_net_revenue(order: Order) -> Decimal:
     """Net revenue = subtotal after running the discount stack through
     ``resolve_discounts``.
 
@@ -1220,8 +1230,14 @@ def _compute_net_revenue(order: Order) -> Decimal:
     return output.net_revenue
 
 
+# Backwards-compatible private alias (reports / pnl / pos services use it).
+_compute_net_revenue = compute_net_revenue
+
+
 __all__ = [
+    "accrue_points_and_notify",
     "close_order",
+    "compute_net_revenue",
     "create_order",
     "ensure_order_access",
     "get_order",

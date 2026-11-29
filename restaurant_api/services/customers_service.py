@@ -13,17 +13,19 @@ Boundary rules (same as every other service):
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from sqlalchemy import or_, select
+from sqlalchemy import Text, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..api.errors import ConflictError, NotFoundError
+from ..api.errors import ConflictError, NotFoundError, ValidationError
 from ..models import Customer, CustomerPointsLedger, CustomerTier
 from ..schemas.customers import (
     CustomerCreate,
+    CustomerLookupResponse,
     CustomerPointsLedgerResponse,
     CustomerResponse,
     CustomerUpdate,
@@ -92,6 +94,94 @@ async def get_customer(
 ) -> CustomerResponse:
     row = await _load_customer(session, customer_id, tenant_id)
     return CustomerResponse.model_validate(row)
+
+
+# ──────────────────────────────────────────────────────────────────────────
+# Counter phone lookup (POS 結帳綁會員) — exact match, minimal PII
+# ──────────────────────────────────────────────────────────────────────────
+
+_PHONE_NOISE = re.compile(r"[\s\-()]")
+
+
+def normalize_phone(raw: str) -> str:
+    """Canonical local form: strip spaces / ``-`` / parentheses, turn a ``+886``
+    or ``886`` country prefix into a leading ``0``. Non-digit leftovers raise a
+    422 (the counter typed garbage). ``+886912345678`` → ``0912345678``."""
+    s = _PHONE_NOISE.sub("", raw)
+    if s.startswith("+886"):
+        s = "0" + s[4:].removeprefix("0")
+    elif s.startswith("886"):
+        s = "0" + s[3:].removeprefix("0")
+    if not s.isascii() or not s.isdigit() or not (7 <= len(s) <= 15):
+        raise ValidationError(
+            "電話格式不正確", details={"field": "phone"}
+        )
+    return s
+
+
+def mask_phone(phone: str | None) -> str | None:
+    """Mask for display: ``0912345678`` → ``0912-***-678``. Never reveals more
+    than 4 leading + 3 trailing digits (fewer for short numbers)."""
+    if not phone:
+        return None
+    digits = re.sub(r"\D", "", phone)
+    if len(digits) >= 10:
+        return f"{digits[:4]}-***-{digits[-3:]}"
+    if len(digits) >= 7:
+        return f"{digits[:2]}-***-{digits[-2:]}"
+    return "***"
+
+
+def _phone_candidates(normalized: str) -> list[str]:
+    """Forms a stored phone may legitimately take (already stripped of
+    spaces/dashes by the SQL side)."""
+    out = [normalized]
+    if normalized.startswith("0"):
+        out += ["+886" + normalized[1:], "886" + normalized[1:]]
+    return out
+
+
+async def lookup_by_phone(
+    session: AsyncSession, phone: str, *, tenant_id: uuid.UUID
+) -> CustomerLookupResponse:
+    """Exact (normalized) phone match, same tenant, not soft-deleted.
+
+    Deliberately NOT a prefix/fuzzy search and returns only what the cashier
+    needs to confirm identity — the full number never leaves the server.
+    404 when nothing matches; 409 if the tenant somehow holds two members whose
+    numbers normalise identically (refuse to guess who gets the points).
+    """
+    normalized = normalize_phone(phone)
+    stored = func.regexp_replace(cast(Customer.phone, Text), "[[:space:]-]", "", "g")
+    rows = (
+        (
+            await session.execute(
+                select(Customer).where(
+                    Customer.tenant_id == tenant_id,
+                    Customer.deleted_at.is_(None),
+                    Customer.phone.is_not(None),
+                    stored.in_(_phone_candidates(normalized)),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not rows:
+        raise NotFoundError(
+            message="查無此會員", details={"phone_masked": mask_phone(normalized)}
+        )
+    if len(rows) > 1:
+        raise ConflictError(message="多位會員電話相符, 請至後台合併會員資料")
+    c = rows[0]
+    return CustomerLookupResponse(
+        id=c.id,
+        display_name=c.display_name,
+        tier=c.tier,
+        points_balance=c.points_balance,
+        phone_masked=mask_phone(c.phone) or "***",
+        has_line=bool(c.line_user_id),
+    )
 
 
 async def list_customers(
@@ -424,6 +514,9 @@ __all__ = [
     "get_customer",
     "list_customers",
     "list_points_ledger",
+    "lookup_by_phone",
+    "mask_phone",
+    "normalize_phone",
     "patch_customer",
     "redeem_points",
     "soft_delete_customer",

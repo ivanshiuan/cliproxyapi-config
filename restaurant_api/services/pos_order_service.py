@@ -32,8 +32,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..api.errors import ConflictError, NotFoundError, ValidationError
 from ..api.pos_auth import PosPrincipal
+from ..integrations.line import LineMessenger
 from ..models import (
     ComboComponent,
+    Customer,
+    CustomerPointsLedger,
     DiscountKind,
     Ingredient,
     MenuItem,
@@ -54,11 +57,12 @@ from ..models import (
     TableSessionStatus,
 )
 from ..models.base import uuid7
-from ..schemas.orders import OrderLineCreate, OrderResponse
+from ..schemas.orders import OrderCustomer, OrderLineCreate, OrderResponse
 from ..schemas.pos_orders import (
     CheckoutCashRequest,
     CheckoutQuote,
     CheckoutResult,
+    CollectOnlineTakeoutRequest,
     DiscountApplyRequest,
     InvoiceInfoFields,
     LineAddRequest,
@@ -73,8 +77,15 @@ from ..schemas.pos_orders import (
     TakeoutSaleRequest,
 )
 from ..schemas.tables import TableSessionMerge
-from . import discount_rule_service, menu_service, orders_service, pos_auth_service
+from . import (
+    discount_rule_service,
+    menu_service,
+    orders_service,
+    pos_auth_service,
+    referral_service,
+)
 from .audit_service import audit
+from .customers_service import mask_phone
 from .event_hub import record_event
 from .permissions import SensitiveAction
 
@@ -172,6 +183,118 @@ async def _get_or_create_session_order(
 
 
 # ──────────────────────────────────────────────────────────────────────────
+# Member (會員) helpers — bind / brief / settle loyalty
+# ──────────────────────────────────────────────────────────────────────────
+
+
+async def _load_member(
+    session: AsyncSession, customer_id: uuid.UUID, tenant_id: uuid.UUID
+) -> Customer:
+    """Same-tenant, not soft-deleted member or 404 (never leak other tenants)."""
+    row = (
+        await session.execute(
+            select(Customer).where(
+                Customer.id == customer_id,
+                Customer.tenant_id == tenant_id,
+                Customer.deleted_at.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise NotFoundError(
+            message=f"customer {customer_id} not found",
+            details={"customer_id": str(customer_id)},
+        )
+    return row
+
+
+async def _customer_brief(session: AsyncSession, order: Order) -> OrderCustomer | None:
+    """Masked member card for the bill (None when no member is bound)."""
+    if order.customer_id is None:
+        return None
+    c = (
+        await session.execute(
+            select(Customer).where(
+                Customer.id == order.customer_id,
+                Customer.tenant_id == order.tenant_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if c is None:
+        return None
+    return OrderCustomer(
+        id=c.id,
+        display_name=c.display_name,
+        tier=c.tier.value,
+        points_balance=c.points_balance,
+        phone_masked=mask_phone(c.phone),
+    )
+
+
+async def _respond(session: AsyncSession, order: Order) -> OrderResponse:
+    """``order_to_response`` plus the masked ``customer`` card."""
+    resp = orders_service.order_to_response(order)
+    brief = await _customer_brief(session, order)
+    if brief is None:
+        return resp
+    return resp.model_copy(update={"customer": brief})
+
+
+async def _settle_member_loyalty(
+    session: AsyncSession,
+    order: Order,
+    *,
+    closed_dt: datetime,
+    messenger: LineMessenger | None,
+) -> Decimal:
+    """Credit a bound member for a just-settled POS order. Returns points earned.
+
+    MUST be called AFTER ``order.status = CLOSED`` has been flushed (the visit
+    streak counts this order as a CLOSED visit). No-op without a member.
+
+    Idempotent: if an ``order.earn`` ledger row with ``source_order_id =
+    order.id`` already exists the whole step is skipped (a retry / double tap
+    can never double-credit points, lifetime value, or the referral bonus) and
+    the previously earned amount is returned. Reuses the shared accrual used by
+    ``POST /orders/{id}/close`` — no duplicated points math. 服務費 is never
+    part of the base (``compute_net_revenue`` is discount-stacked line total).
+    """
+    if order.customer_id is None:
+        return Decimal("0")
+
+    already = (
+        await session.execute(
+            select(CustomerPointsLedger.delta).where(
+                CustomerPointsLedger.tenant_id == order.tenant_id,
+                CustomerPointsLedger.reason == "order.earn",
+                CustomerPointsLedger.source_order_id == order.id,
+            )
+        )
+    ).scalars().all()
+    if already:
+        return sum(already, Decimal("0"))
+
+    net = orders_service.compute_net_revenue(order)
+    points = await orders_service.accrue_points_and_notify(
+        session,
+        order=order,
+        net_revenue=net,
+        closed_dt=closed_dt,
+        messenger=messenger,
+    )
+    # 裂變: referred buyer's first closed order qualifies the referral
+    # (itself idempotent).
+    await referral_service.qualify_referral(
+        session,
+        referred_id=order.customer_id,
+        tenant_id=order.tenant_id,
+        order_id=order.id,
+        messenger=messenger,
+    )
+    return points
+
+
+# ──────────────────────────────────────────────────────────────────────────
 # Public operations
 # ──────────────────────────────────────────────────────────────────────────
 
@@ -182,7 +305,92 @@ async def get_session_order(
     ts = await _load_open_session(session, session_id, tenant_id)
     order = await _get_or_create_session_order(session, ts, tenant_id=tenant_id)
     order = await orders_service._load_order_with_relations(session, order.id, tenant_id)
-    return orders_service.order_to_response(order)
+    return await _respond(session, order)
+
+
+async def bind_customer(
+    session: AsyncSession,
+    session_id: uuid.UUID,
+    customer_id: uuid.UUID,
+    *,
+    tenant_id: uuid.UUID,
+    actor_id: uuid.UUID | None = None,
+) -> OrderResponse:
+    """綁定 / 換綁會員到此桌次的 OPEN 訂單 (沒訂單就先建).
+
+    Only an OPEN order can change member: a closed/paid session 409s (points
+    were already credited to whoever was bound at checkout — swapping then
+    would mis-attribute the earn and break refund claw-back). Member must be
+    same-tenant and not soft-deleted (else 404). Never touches amounts, so the
+    已收款 guard is not involved.
+    """
+    ts = await _load_open_session(session, session_id, tenant_id)
+    member = await _load_member(session, customer_id, tenant_id)
+    order = await _get_or_create_session_order(session, ts, tenant_id=tenant_id)
+    order = await orders_service._load_order_with_relations(session, order.id, tenant_id)
+    _guard_order_open(order)
+    before = order.customer_id
+    if before != member.id:
+        order.customer_id = member.id
+        await session.flush()
+        await audit(
+            session,
+            action="pos.order.customer_bound",
+            tenant_id=tenant_id,
+            store_id=order.store_id,
+            actor_id=actor_id,
+            target=("orders", order.id),
+            before={"customer_id": str(before) if before else None},
+            after={"customer_id": str(member.id)},
+        )
+        await record_event(
+            session,
+            tenant_id=tenant_id,
+            store_id=order.store_id,
+            event_type="order.customer_bound",
+            table_id=ts.table_id,
+            session_id=ts.id,
+            payload={"order_id": str(order.id)},
+        )
+    return await _respond(session, order)
+
+
+async def unbind_customer(
+    session: AsyncSession,
+    session_id: uuid.UUID,
+    *,
+    tenant_id: uuid.UUID,
+    actor_id: uuid.UUID | None = None,
+) -> OrderResponse:
+    """解除綁定 (OPEN 訂單才可; 沒綁定時為 no-op)."""
+    ts = await _load_open_session(session, session_id, tenant_id)
+    order = await _get_or_create_session_order(session, ts, tenant_id=tenant_id)
+    order = await orders_service._load_order_with_relations(session, order.id, tenant_id)
+    _guard_order_open(order)
+    before = order.customer_id
+    if before is not None:
+        order.customer_id = None
+        await session.flush()
+        await audit(
+            session,
+            action="pos.order.customer_unbound",
+            tenant_id=tenant_id,
+            store_id=order.store_id,
+            actor_id=actor_id,
+            target=("orders", order.id),
+            before={"customer_id": str(before)},
+            after={"customer_id": None},
+        )
+        await record_event(
+            session,
+            tenant_id=tenant_id,
+            store_id=order.store_id,
+            event_type="order.customer_unbound",
+            table_id=ts.table_id,
+            session_id=ts.id,
+            payload={"order_id": str(order.id)},
+        )
+    return await _respond(session, order)
 
 
 async def add_line(
@@ -289,7 +497,7 @@ async def add_line(
         payload={"order_id": str(order.id), "menu_item_id": str(payload.menu_item_id)},
     )
     order = await orders_service._load_order_with_relations(session, order.id, tenant_id)
-    return orders_service.order_to_response(order)
+    return await _respond(session, order)
 
 
 # ──────────────────────────────────────────────────────────────────────────
@@ -506,7 +714,7 @@ async def update_line_qty(
         payload={"order_id": str(order.id), "line_id": str(line.id)},
     )
     order = await orders_service._load_order_with_relations(session, order.id, tenant_id)
-    return orders_service.order_to_response(order)
+    return await _respond(session, order)
 
 
 async def void_line(
@@ -574,7 +782,7 @@ async def void_line(
         session_id=order.table_session_id,
         payload={"order_id": str(order.id), "line_id": str(line_id)},
     )
-    return orders_service.order_to_response(order)
+    return await _respond(session, order)
 
 
 async def apply_discount(
@@ -641,7 +849,7 @@ async def apply_discount(
         payload={"order_id": str(order.id)},
     )
     order = await orders_service._load_order_with_relations(session, order.id, tenant_id)
-    return orders_service.order_to_response(order)
+    return await _respond(session, order)
 
 
 _MONEY_Q = Decimal("0.01")
@@ -850,7 +1058,7 @@ async def merge_sessions(
     target_order = await orders_service._load_order_with_relations(
         session, target_order.id, tenant_id
     )
-    return orders_service.order_to_response(target_order)
+    return await _respond(session, target_order)
 
 
 async def quote(
@@ -869,7 +1077,9 @@ async def quote(
     order = await _get_or_create_session_order(session, ts, tenant_id=tenant_id)
     order = await orders_service._load_order_with_relations(session, order.id, tenant_id)
     await _auto_apply_rule(session, order, tenant_id=tenant_id)
-    return _build_quote(order)
+    return _build_quote(order).model_copy(
+        update={"customer": await _customer_brief(session, order)}
+    )
 
 
 async def set_service_charge(
@@ -907,7 +1117,9 @@ async def set_service_charge(
         session_id=ts.id,
         payload={"order_id": str(order.id), "rate": str(payload.rate)},
     )
-    return _build_quote(order)
+    return _build_quote(order).model_copy(
+        update={"customer": await _customer_brief(session, order)}
+    )
 
 
 async def pay_partial(
@@ -916,6 +1128,7 @@ async def pay_partial(
     payload: PartialPayRequest,
     *,
     tenant_id: uuid.UUID,
+    messenger: LineMessenger | None = None,
 ) -> PartialPayResult:
     """拆單/分開結帳 — record a cash payment for part of the bill.
 
@@ -962,6 +1175,11 @@ async def pay_partial(
         ts.status = TableSessionStatus.CLOSED
         ts.closed_at = now
     await session.flush()
+    points_earned = Decimal("0")
+    if closed:
+        points_earned = await _settle_member_loyalty(
+            session, order, closed_dt=now, messenger=messenger
+        )
 
     await audit(
         session,
@@ -990,6 +1208,7 @@ async def pay_partial(
         change=change,
         remaining=remaining_after,
         closed=closed,
+        points_earned=points_earned,
     )
 
 
@@ -998,6 +1217,7 @@ async def takeout_sale(
     payload: TakeoutSaleRequest,
     *,
     tenant_id: uuid.UUID,
+    messenger: LineMessenger | None = None,
 ) -> CheckoutResult:
     """外帶快速單 (iCHEF 快速結帳): build + pay + close in one transaction.
 
@@ -1007,9 +1227,15 @@ async def takeout_sale(
     round trip. Insufficient cash rolls the whole thing back (single txn).
     """
     ts_now = datetime.now(UTC)
+    member = (
+        await _load_member(session, payload.customer_id, tenant_id)
+        if payload.customer_id is not None
+        else None
+    )
     order = Order(
         tenant_id=tenant_id,
         store_id=payload.store_id,
+        customer_id=member.id if member is not None else None,
         order_no=f"TO-{uuid7().hex[:12]}",
         business_date=datetime.now(_TPE).date(),
         status=OrderStatus.OPEN,
@@ -1083,6 +1309,20 @@ async def takeout_sale(
     order.status = OrderStatus.CLOSED
     order.closed_at = ts_now
     await session.flush()
+    points_earned = await _settle_member_loyalty(
+        session, order, closed_dt=ts_now, messenger=messenger
+    )
+    if member is not None:
+        await audit(
+            session,
+            action="pos.order.customer_bound",
+            tenant_id=tenant_id,
+            store_id=payload.store_id,
+            actor_id=payload.actor_id,
+            target=("orders", order.id),
+            before={"customer_id": None},
+            after={"customer_id": str(member.id), "via": "takeout_sale"},
+        )
 
     await audit(
         session,
@@ -1107,10 +1347,11 @@ async def takeout_sale(
     )
     order = await orders_service._load_order_with_relations(session, order.id, tenant_id)
     return CheckoutResult(
-        order=orders_service.order_to_response(order),
+        order=await _respond(session, order),
         total=total,
         tendered=payload.tendered,
         change=change,
+        points_earned=points_earned,
     )
 
 
@@ -1216,7 +1457,7 @@ async def create_online_takeout(
         event_type="order.online_takeout_created",
         payload={"order_id": str(order.id), "estimated_total": str(due)},
     )
-    return OnlineTakeoutResult(order=orders_service.order_to_response(order), estimated_total=due)
+    return OnlineTakeoutResult(order=await _respond(session, order), estimated_total=due)
 
 
 # The 外帶待取 flow serves both remote online orders and in-store kiosk
@@ -1287,7 +1528,7 @@ async def call_for_pickup(
         payload={"order_id": str(order.id)},
     )
     order = await orders_service._load_order_with_relations(session, order.id, tenant_id)
-    return orders_service.order_to_response(order)
+    return await _respond(session, order)
 
 
 async def list_pickup_board(
@@ -1327,11 +1568,15 @@ async def list_pickup_board(
 async def collect_online_takeout(
     session: AsyncSession,
     order_id: uuid.UUID,
-    payload: CheckoutCashRequest,
+    payload: CollectOnlineTakeoutRequest,
     *,
     tenant_id: uuid.UUID,
+    messenger: LineMessenger | None = None,
 ) -> CheckoutResult:
-    """顧客到店取件付款 — settle a pending 線上外帶單 in cash and close it."""
+    """顧客到店取件付款 — settle a pending 線上外帶單 in cash and close it.
+
+    ``payload.customer_id`` (optional) binds the member who reported their
+    phone at pickup, so this order earns points."""
     order = await orders_service._load_order_with_relations(session, order_id, tenant_id)
     if order.channel not in _PICKUP_CHANNELS or order.order_type != OrderType.TAKEOUT:
         raise NotFoundError(
@@ -1339,6 +1584,22 @@ async def collect_online_takeout(
             details={"order_id": str(order_id)},
         )
     _guard_order_open(order)
+
+    if payload.customer_id is not None and payload.customer_id != order.customer_id:
+        member = await _load_member(session, payload.customer_id, tenant_id)
+        before_customer = order.customer_id
+        order.customer_id = member.id
+        await session.flush()
+        await audit(
+            session,
+            action="pos.order.customer_bound",
+            tenant_id=tenant_id,
+            store_id=order.store_id,
+            actor_id=payload.actor_id,
+            target=("orders", order.id),
+            before={"customer_id": str(before_customer) if before_customer else None},
+            after={"customer_id": str(member.id), "via": "online_takeout_collect"},
+        )
 
     await _auto_apply_rule(session, order, tenant_id=tenant_id)
     _gross, _disc, _charge, due = amount_due(order)
@@ -1363,6 +1624,9 @@ async def collect_online_takeout(
     order.status = OrderStatus.CLOSED
     order.closed_at = now
     await session.flush()
+    points_earned = await _settle_member_loyalty(
+        session, order, closed_dt=now, messenger=messenger
+    )
 
     await audit(
         session,
@@ -1382,7 +1646,11 @@ async def collect_online_takeout(
     )
     order = await orders_service._load_order_with_relations(session, order.id, tenant_id)
     return CheckoutResult(
-        order=orders_service.order_to_response(order), total=due, tendered=payload.tendered, change=change
+        order=await _respond(session, order),
+        total=due,
+        tendered=payload.tendered,
+        change=change,
+        points_earned=points_earned,
     )
 
 
@@ -1392,6 +1660,7 @@ async def checkout_cash(
     payload: CheckoutCashRequest,
     *,
     tenant_id: uuid.UUID,
+    messenger: LineMessenger | None = None,
 ) -> CheckoutResult:
     ts = await _load_open_session(session, session_id, tenant_id)
     order = (
@@ -1444,6 +1713,9 @@ async def checkout_cash(
     ts.status = TableSessionStatus.CLOSED
     ts.closed_at = now
     await session.flush()
+    points_earned = await _settle_member_loyalty(
+        session, order, closed_dt=now, messenger=messenger
+    )
 
     await audit(
         session,
@@ -1469,10 +1741,11 @@ async def checkout_cash(
     )
     order = await orders_service._load_order_with_relations(session, order.id, tenant_id)
     return CheckoutResult(
-        order=orders_service.order_to_response(order),
+        order=await _respond(session, order),
         total=total,
         tendered=payload.tendered,
         change=change,
+        points_earned=points_earned,
     )
 
 

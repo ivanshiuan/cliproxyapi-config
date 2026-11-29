@@ -12,11 +12,11 @@ import uuid
 
 from fastapi import APIRouter, Query, status
 
-from ..api.deps import DbSession, TenantId
+from ..api.deps import DbSession, Messenger, TenantId
 from ..schemas.orders import OrderResponse
 from ..schemas.pos_orders import (
-    CheckoutCashRequest,
     CheckoutResult,
+    CollectOnlineTakeoutRequest,
     OnlineTakeoutRequest,
     OnlineTakeoutResult,
     PickupBoardEntry,
@@ -65,12 +65,13 @@ async def list_pending(
 )
 async def collect(
     order_id: uuid.UUID,
-    payload: CheckoutCashRequest,
+    payload: CollectOnlineTakeoutRequest,
     session: DbSession,
     tenant_id: TenantId,
+    messenger: Messenger,
 ) -> CheckoutResult:
     return await pos_order_service.collect_online_takeout(
-        session, order_id, payload, tenant_id=tenant_id
+        session, order_id, payload, tenant_id=tenant_id, messenger=messenger
     )
 
 

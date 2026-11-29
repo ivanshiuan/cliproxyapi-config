@@ -3,6 +3,7 @@
 Endpoints
 ---------
 - POST   /customers                          create a new member
+- GET    /customers/lookup?phone=            counter exact-phone lookup (minimal fields)
 - GET    /customers/{id}                     fetch one
 - GET    /customers                          list / search (counter lookup)
 - PATCH  /customers/{id}                     update display_name / tier / handles
@@ -26,6 +27,7 @@ from ..api.deps import DbSession, TenantId
 from ..models import CustomerTier
 from ..schemas.customers import (
     CustomerCreate,
+    CustomerLookupResponse,
     CustomerPointsLedgerResponse,
     CustomerResponse,
     CustomerUpdate,
@@ -45,6 +47,7 @@ _Q_SEARCH = Query(default=None, max_length=80)
 _Q_TIER = Query(default=None)
 _Q_INCLUDE_DELETED = Query(default=False)
 _Q_LIMIT = Query(default=200, ge=1, le=500)
+_Q_PHONE = Query(min_length=1, max_length=32)
 
 router = APIRouter(prefix="/customers", tags=["customers"])
 
@@ -63,6 +66,21 @@ async def create_customer(
     return await customers_service.create_customer(
         session, payload, tenant_id=tenant_id
     )
+
+
+# NB: MUST stay registered BEFORE ``/{customer_id}`` — otherwise "lookup" is
+# parsed as a UUID and the request 422s. Pinned by a test.
+@router.get(
+    "/lookup",
+    response_model=CustomerLookupResponse,
+    summary="櫃台用電話查會員 (完全比對; 只回最少欄位, 電話遮罩; 查無 404)",
+)
+async def lookup_customer(
+    session: DbSession,
+    tenant_id: TenantId,
+    phone: str = _Q_PHONE,
+) -> CustomerLookupResponse:
+    return await customers_service.lookup_by_phone(session, phone, tenant_id=tenant_id)
 
 
 @router.get(

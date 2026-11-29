@@ -257,6 +257,18 @@ class OrderPaymentResponse(BaseModel):
     paid_at: datetime  # rendered Asia/Taipei in the service layer
 
 
+class OrderCustomer(BaseModel):
+    """Minimal member card shown on the POS bill. Phone is ALWAYS masked."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: UUID
+    display_name: str
+    tier: str
+    points_balance: Decimal
+    phone_masked: str | None = None
+
+
 class OrderResponse(BaseModel):
     """``GET /orders/{id}`` and POST returns. Timestamps in Asia/Taipei."""
 
@@ -266,6 +278,9 @@ class OrderResponse(BaseModel):
     store_id: UUID
     tenant_id: UUID
     customer_id: UUID | None = None
+    # Populated by the POS bill endpoints only (member bound to the order);
+    # null when no member is bound or on non-POS endpoints.
+    customer: OrderCustomer | None = None
     order_no: str
     business_date: date
     opened_at: datetime
@@ -334,6 +349,7 @@ class OrderRefundResponse(BaseModel):
 __all__ = [
     "OrderCloseRequest",
     "OrderCreateRequest",
+    "OrderCustomer",
     "OrderDiscountCreate",
     "OrderDiscountResponse",
     "OrderLineCreate",

@@ -137,6 +137,20 @@ class CustomerResponse(BaseModel):
     updated_at: datetime
 
 
+class CustomerLookupResponse(BaseModel):
+    """Counter phone lookup — the MINIMUM a cashier needs to confirm "this is
+    the right member". Never carries the full phone number."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: UUID
+    display_name: str
+    tier: CustomerTier
+    points_balance: Decimal
+    phone_masked: str
+    has_line: bool
+
+
 class CustomerPointsLedgerResponse(BaseModel):
     """One row of the customer's points history. Append-only at the
     DB level; this is a read-only projection."""
