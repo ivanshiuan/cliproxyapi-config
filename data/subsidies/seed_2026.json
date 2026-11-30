@@ -45,10 +45,10 @@
     "how_to_apply": "線上申請（工商憑證登入），上傳研發計畫書並送出取得收執聯",
     "apply_url": "https://gcis.nat.gov.tw/neo-s/Web/Default.aspx",
     "required_documents": ["研發計畫書", "公司登記證明", "工商憑證 IC 卡", "近年營收證明"],
-    "source_urls": ["https://gcis.nat.gov.tw/neo-s/Web/Default.aspx", "https://startup.sme.gov.tw/home/modules/funding/detail/?sId=13"],
+    "source_urls": ["https://gcis.nat.gov.tw/neo-s/Web/Default.aspx", "https://startup.sme.gov.tw/home/modules/funding/detail/?sId=13", "https://www.bnext.com.tw/article/92923/1cz2yfgx"],
     "as_of": "2026-08-04",
     "confidence": "web_search",
-    "next_round_hint": "115 年度第二梯次不辦理；關注 116 年度（預計 2026 年底公告）",
+    "next_round_hint": "115 年度第二梯次不辦理。116 年度：數位時代報導預計 2026 年 12 月中旬公告（2026-11-30 查到，單一來源、未確認，以 SIIR 官網為準）",
     "notes": "餐飲業為重點扶持領域之一"
   },
   {
@@ -642,5 +642,29 @@
     "confidence": "web_search",
     "next_round_hint": "受理至 2027-07-31，經費用罄可能提前截止",
     "notes": "115–116 年度計畫，申請須知 115 年 4 月版（官方原文讀不到，內容來自搜尋摘要）。補助金額、最低開班人數、申請網址都未確認。下一步：洽商業服務業 AI 人才辦公室，問最低開班人數與企業要自付多少"
+  },
+  {
+    "id": "mol-parenting-flex-work",
+    "name": "友善職場育兒彈性工作安排措施獎勵及補助",
+    "agency": "勞動部（各直轄市、縣市政府受理審查）",
+    "category": "wage_subsidy",
+    "status": "upcoming",
+    "window_open": "2027-01-01",
+    "window_close": null,
+    "max_amount_twd": "45000",
+    "subsidy_rate": null,
+    "amount_notes": "金額為育兒減工時薪資補助每名員工每年上限 4.5 萬元，每家每年最高 135 萬元（依實際照給的薪資補助）。另有：職務代理津貼補助每日 800 元或每小時 100 元，每名代理人每月最高 1.76 萬元；新聘替代人力招募補助每人 2 萬元（僱用未滿 200 人才能申請，和職代津貼擇一）；制度獎勵為公告制度且實施滿一年，每項 2 萬元，29 人以下小微企業每項 3 萬元，最多 5 項",
+    "eligibility": {
+      "requires": ["有育有未滿 12 歲子女的員工，勞雇雙方同意每天減少至少 1 小時工時且薪資照給（每月至少 10 天、累計至少 3 個月、減少總時數至少 30 小時）"],
+      "notes": "減工時薪資補助與職代津貼不分企業規模；新聘替代人力招募補助限僱用未滿 200 人。公立學校、政府機關與國營事業不適用。帝國 15 人，制度獎勵適用小微企業每項 3 萬元"
+    },
+    "how_to_apply": "2027-01-01 起透過勞動部「友善職場育兒補助系統」線上申請，或紙本寄送；由各直轄市、縣市政府按季審查，於每年 2、5、8、11 月底前撥款",
+    "apply_url": null,
+    "required_documents": [],
+    "source_urls": ["https://www.mol.gov.tw/1607/1632/1633/101248/", "https://www.mol.gov.tw/media/fwjfh3mj/%E9%99%84%E4%BB%B6_%E5%8F%8B%E5%96%84%E8%81%B7%E5%A0%B4%E8%82%B2%E5%85%92%E5%BD%88%E6%80%A7%E5%B7%A5%E4%BD%9C%E5%AE%89%E6%8E%92%E6%8E%AA%E6%96%BD%E7%8D%8E%E5%8B%B5%E5%8F%8A%E8%A3%9C%E5%8A%A9.pdf?mediaDL=true", "https://technews.tw/?p=1652361", "https://www.nownews.com/news/6893001", "https://ec.ltn.com.tw/article/breakingnews/5451768"],
+    "as_of": "2026-11-30",
+    "confidence": "web_search",
+    "next_round_hint": "2027-01-01 起實施；每年申請截止日未確認",
+    "notes": "勞動部 2026-11-17 發布要點，2027-01-01 起實施（勞動部網站讀不到，內容來自勞動部頁面的搜尋摘要與多家報導，金額互相一致）。申請截止日、應備文件未確認。帝國若有員工育有 12 歲以下子女，可讓他每天少做 1 小時、薪水照給，由政府補回；餐飲業要先排好代班"
   }
 ]
