@@ -60,9 +60,29 @@ async def _scan_and_reverse(session: AsyncSession) -> int:
         if row.note
     }
 
+    # Orders whose earned points a refund already clawed back
+    # (orders_service.refund_order writes ``refund.reverse`` with the order's
+    # id). Expiring those earn rows again would deduct the same points twice.
+    refunded_orders = {
+        (row.customer_id, row.source_order_id)
+        for row in (
+            await session.execute(
+                select(CustomerPointsLedger).where(
+                    CustomerPointsLedger.reason == "refund.reverse",
+                    CustomerPointsLedger.source_order_id.is_not(None),
+                )
+            )
+        ).scalars()
+    }
+
     for original in candidates:
         marker = f"expired_source:{original.id}"
         if marker in already_reversed:
+            continue
+        if (
+            original.reason == "order.earn"
+            and (original.customer_id, original.source_order_id) in refunded_orders
+        ):
             continue
 
         reversal = CustomerPointsLedger(

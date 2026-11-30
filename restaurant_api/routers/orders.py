@@ -16,20 +16,31 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Request, status
+from fastapi import APIRouter, Depends, Request, status
 from fastapi.responses import JSONResponse
 
 from ..api.deps import DbSession, Messenger, TenantId
 from ..api.errors import DomainError, ErrorBody, domain_error_handler
+from ..api.staff_auth import Staff, require_staff, require_store_access
 from ..schemas.orders import (
     OrderCloseRequest,
     OrderCreateRequest,
+    OrderRefundRequest,
+    OrderRefundResponse,
     OrderResponse,
     OrderVoidRequest,
 )
 from ..services import orders_service
 
-router = APIRouter(prefix="/orders", tags=["orders"])
+# Router-level gate: EVERY /orders endpoint (present and future) needs a login —
+# 店長後台 cookie or POS bearer token. Handlers that need the identity (store
+# scoping, sensitive-action authorization) also take ``Staff``; FastAPI caches
+# the dependency per request so ``require_staff`` still runs once.
+router = APIRouter(
+    prefix="/orders",
+    tags=["orders"],
+    dependencies=[Depends(require_staff)],
+)
 
 
 @router.post(
@@ -43,13 +54,18 @@ async def create_order_endpoint(
     session: DbSession,
     tenant_id: TenantId,
     messenger: Messenger,
+    staff: Staff,
 ) -> JSONResponse:
     """``POST /orders`` — create or idempotently replay.
+
+    POS staff may only create orders for their own store (403 otherwise);
+    admin may create for any store.
 
     When ``external_pos_id`` matches an existing order for this
     (tenant, store) tuple, we return that order with HTTP 200 instead of
     creating a duplicate. Brand-new orders return 201.
     """
+    require_store_access(staff, payload.store_id)
     response, created = await orders_service.create_order(
         session=session, payload=payload, tenant_id=tenant_id, messenger=messenger,
     )
@@ -69,7 +85,9 @@ async def get_order_endpoint(
     order_id: uuid.UUID,
     session: DbSession,
     tenant_id: TenantId,
+    staff: Staff,
 ) -> OrderResponse:
+    await orders_service.ensure_order_access(session, order_id, staff)
     return await orders_service.get_order(
         session=session, order_id=order_id, tenant_id=tenant_id,
     )
@@ -86,7 +104,9 @@ async def close_order_endpoint(
     session: DbSession,
     tenant_id: TenantId,
     messenger: Messenger,
+    staff: Staff,
 ) -> OrderResponse:
+    await orders_service.ensure_order_access(session, order_id, staff)
     return await orders_service.close_order(
         session=session,
         order_id=order_id,
@@ -99,19 +119,61 @@ async def close_order_endpoint(
 @router.post(
     "/{order_id}/void",
     response_model=OrderResponse,
-    summary="Void an order — writes reversing stock_movements; never edits the ledger.",
+    summary="Void an order — reverses stock; gated like refund (manager PIN / admin).",
 )
 async def void_order_endpoint(
     order_id: uuid.UUID,
     payload: OrderVoidRequest,
     session: DbSession,
     tenant_id: TenantId,
+    staff: Staff,
 ) -> OrderResponse:
+    """``POST /orders/{id}/void`` — sensitive, same gate as refund.
+
+    Admin (店長後台) is pre-authorized. A POS employee needs a role holding the
+    void permission (manager/owner) or an inline manager ``override`` PIN in the
+    body; otherwise 403. The authorizing employee is the audit ``actor_id``.
+    """
+    await orders_service.ensure_order_access(session, order_id, staff)
     return await orders_service.void_order(
         session=session,
         order_id=order_id,
         tenant_id=tenant_id,
         reason=payload.reason,
+        staff=staff,
+        override_employee_id=payload.override.employee_id if payload.override else None,
+        override_pin=payload.override.pin if payload.override else None,
+    )
+
+
+@router.post(
+    "/{order_id}/refund",
+    response_model=OrderRefundResponse,
+    summary="Full refund of a CLOSED order — reverses tenders, 儲值, points; gated like 退菜.",
+)
+async def refund_order_endpoint(
+    order_id: uuid.UUID,
+    payload: OrderRefundRequest,
+    session: DbSession,
+    tenant_id: TenantId,
+    staff: Staff,
+) -> OrderRefundResponse:
+    """``POST /orders/{id}/refund`` — CLOSED → REFUNDED.
+
+    Authority comes from the ``Authorization: Bearer <POS token>`` principal
+    (role must hold the void permission), an inline manager ``override``
+    PIN in the body, or an admin (店長後台) cookie; otherwise 403.
+    Non-CLOSED / already-refunded → 409.
+    """
+    await orders_service.ensure_order_access(session, order_id, staff)
+    return await orders_service.refund_order(
+        session=session,
+        order_id=order_id,
+        tenant_id=tenant_id,
+        reason=payload.reason,
+        staff=staff,
+        override_employee_id=payload.override.employee_id if payload.override else None,
+        override_pin=payload.override.pin if payload.override else None,
     )
 
 

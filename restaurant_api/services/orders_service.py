@@ -1,7 +1,7 @@
 """Business-logic service for the Orders router.
 
 This module owns the *atomic* state transitions of an order — create, close,
-void — and the bookkeeping ledger writes that go with each. Routers stay
+void, refund — and the bookkeeping ledger writes that go with each. Routers stay
 thin and stateless; services here do the work.
 
 Wiring into the calc engines and side-channels:
@@ -34,13 +34,17 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from ..api.errors import ConflictError, NotFoundError, ValidationError
+from ..api.pos_auth import PosPrincipal
+from ..api.staff_auth import StaffPrincipal
 from ..config import get_settings
 from ..integrations.line import LineMessage
 from ..models import (
     Customer,
     CustomerPointsLedger,
+    CustomerStoredValueLedger,
     CustomerTier,
     Ingredient,
+    InvoiceStatus,
     MovementType,
     Order,
     OrderDiscount,
@@ -55,8 +59,12 @@ from ..models.orders import DiscountKind, KitchenStation, KitchenStatus, Payment
 from ..schemas.orders import (
     OrderCreateRequest,
     OrderLineCreate,
+    OrderRefundResponse,
     OrderResponse,
+    RefundPaymentReversal,
 )
+from . import pos_auth_service, stored_value_service
+from .audit_service import audit
 from .calc.bom_consumer import (
     BOMConsumeInput,
     RecipeRow,
@@ -67,6 +75,7 @@ from .calc.discount_resolver import (
     DiscountRow,
     resolve_discounts,
 )
+from .permissions import SensitiveAction
 from .referral_service import qualify_referral
 from .streak_service import compute_visit_streak, streak_multiplier
 
@@ -115,6 +124,62 @@ async def _load_order_with_relations(
     if order is None or order.deleted_at is not None:
         raise NotFoundError(f"order not found: {order_id}")
     return order
+
+
+async def ensure_order_access(
+    session: AsyncSession,
+    order_id: uuid.UUID,
+    staff: StaffPrincipal,
+) -> None:
+    """Gate a per-order endpoint on the caller's store scope.
+
+    Admin (店長後台) is unrestricted. A POS employee only reaches orders of
+    their own store; an order of another store is reported as **404**, the same
+    as a nonexistent id, so the API never confirms that a foreign order exists.
+    A missing / soft-deleted order is 404 for everyone.
+    """
+    row = (
+        await session.execute(
+            select(Order.store_id, Order.deleted_at).where(Order.id == order_id)
+        )
+    ).one_or_none()
+    if row is None or row.deleted_at is not None:
+        raise NotFoundError(f"order not found: {order_id}")
+    if isinstance(staff, PosPrincipal) and staff.store_id != row.store_id:
+        raise NotFoundError(f"order not found: {order_id}")
+
+
+async def _authorize_order_sensitive(
+    session: AsyncSession,
+    order: Order,
+    *,
+    staff: StaffPrincipal,
+    override_employee_id: uuid.UUID | None,
+    override_pin: str | None,
+) -> tuple[uuid.UUID | None, str]:
+    """Decide who authorized a money-moving action (void / refund).
+
+    Returns ``(actor_id, via)``:
+      - admin (店長後台 cookie): already the highest authority → ``(None,
+        "admin")``. ``audit_log.actor_id`` is an FK to ``employees`` and the
+        shared-passcode admin has no employee row, so the actor is NULL and
+        ``via="admin"`` in the audit ``after`` payload records who it was.
+      - POS employee: ``authorize_sensitive`` (own role, else manager-override
+        PIN, else 403). A token from another store holds no authority here.
+    """
+    if not isinstance(staff, PosPrincipal):
+        return None, "admin"
+    principal: PosPrincipal | None = staff
+    if principal.store_id != order.store_id:
+        principal = None
+    return await pos_auth_service.authorize_sensitive(
+        session,
+        tenant_id=order.tenant_id,
+        principal=principal,
+        action=SensitiveAction.VOID_LINE,
+        override_employee_id=override_employee_id,
+        override_pin=override_pin,
+    )
 
 
 async def _resolve_tenant_from_store(
@@ -260,6 +325,8 @@ def order_to_response(order: Order) -> OrderResponse:
         external_pos_id=order.external_pos_id,
         pos_source=order.pos_source,
         notes=order.notes,
+        refunded_at=_to_tpe(order.refunded_at),
+        refund_reason=order.refund_reason,
         lines=[
             {
                 "id": ln.id,
@@ -654,15 +721,20 @@ def _compute_points_earned(net_revenue: Decimal, tier: CustomerTier) -> Decimal:
     return raw.quantize(Decimal("1"), rounding=ROUND_HALF_UP)
 
 
-async def _accrue_points_and_notify(
+async def accrue_points_and_notify(
     session: AsyncSession,
     *,
     order: Order,
     net_revenue: Decimal,
     closed_dt: datetime,
     messenger: LineMessenger | None,
-) -> None:
-    """Write the points ledger row, bump customer aggregates, push LINE."""
+) -> Decimal:
+    """Write the points ledger row, bump customer aggregates, push LINE.
+
+    Returns the points awarded for this order (``0`` when the customer is gone
+    or the order earned nothing). NOT idempotent by itself — POS callers go
+    through ``pos_order_service._settle_member_loyalty`` which guards that.
+    """
     assert order.customer_id is not None  # caller guards this
     customer = await session.get(Customer, order.customer_id)
     if customer is None or customer.tenant_id != order.tenant_id:
@@ -673,7 +745,7 @@ async def _accrue_points_and_notify(
             "order.close.customer_missing order_id=%s customer_id=%s",
             order.id, order.customer_id,
         )
-        return
+        return Decimal("0")
 
     base_points = _compute_points_earned(net_revenue, customer.tier)
     # 連續回訪 streak bonus — multiply the tier-rated points by the member's
@@ -751,6 +823,11 @@ async def _accrue_points_and_notify(
                 "order.close.line_push_failed order_id=%s err=%s",
                 order.id, exc,
             )
+    return points
+
+
+# Backwards-compatible private alias (existing callers keep working).
+_accrue_points_and_notify = accrue_points_and_notify
 
 
 async def void_order(
@@ -758,12 +835,35 @@ async def void_order(
     order_id: uuid.UUID,
     tenant_id: uuid.UUID,
     reason: str,
+    *,
+    staff: StaffPrincipal,
+    override_employee_id: uuid.UUID | None = None,
+    override_pin: str | None = None,
 ) -> OrderResponse:
-    """Void an order. Writes reversing stock_movements; never touches existing rows."""
+    """Void an order. Writes reversing stock_movements; never touches existing rows.
+
+    Sensitive (restores stock, drops revenue): gated exactly like refund — see
+    ``_authorize_order_sensitive``. The authorizer is the audit ``actor_id``.
+    """
     order = await _load_order_with_relations(session, order_id, tenant_id)
+    actor_id, via = await _authorize_order_sensitive(
+        session,
+        order,
+        staff=staff,
+        override_employee_id=override_employee_id,
+        override_pin=override_pin,
+    )
     if order.status == OrderStatus.VOIDED:
         raise ConflictError(
             "order is already voided",
+            details={"current_status": order.status.value},
+        )
+    if order.status == OrderStatus.REFUNDED:
+        # The money is already reversed; voiding on top would overwrite the
+        # REFUNDED status (losing the refund from reporting) and restore stock
+        # for food that was actually eaten.
+        raise ConflictError(
+            "order is already refunded and cannot be voided",
             details={"current_status": order.status.value},
         )
 
@@ -793,6 +893,7 @@ async def void_order(
                 ),
             )
 
+    before_status = order.status.value
     order.status = OrderStatus.VOIDED  # type: ignore[assignment]
     # closed_at is preserved per spec — voiding a closed order keeps the close time.
     if order.notes:
@@ -801,9 +902,25 @@ async def void_order(
         order.notes = f"[void] {reason}"  # type: ignore[assignment]
     await session.flush()
 
+    await audit(
+        session,
+        action="order.voided",
+        tenant_id=order.tenant_id,
+        store_id=order.store_id,
+        actor_id=actor_id,
+        target=("orders", order.id),
+        before={"status": before_status},
+        after={
+            "status": OrderStatus.VOIDED.value,
+            "authorized_via": via,
+            "stock_reversals": len(line_ids),
+        },
+        reason=reason,
+    )
+
     logger.info(
-        "order.voided order_id=%s reversals=%d reason=%s",
-        order.id, len(line_ids), reason,
+        "order.voided order_id=%s reversals=%d via=%s reason=%s",
+        order.id, len(line_ids), via, reason,
     )
     # Reload to pick up the new movements when the caller asks (not strictly
     # needed for the response shape, but keeps the session in a fresh state).
@@ -812,11 +929,289 @@ async def void_order(
 
 
 # ──────────────────────────────────────────────────────────────────────────
+# Refund (CLOSED → REFUNDED)
+# ──────────────────────────────────────────────────────────────────────────
+
+# Tenders that settle through an external acquirer / platform. The refund
+# reverses them on our books only; the real 刷退 must be done by the store in
+# that provider's merchant portal (no outbound API call is made here).
+# OTHER is included on purpose — we can't know it is in-house, so we flag it.
+_GATEWAY_METHODS: frozenset[PaymentMethod] = frozenset(
+    {
+        PaymentMethod.CREDIT,
+        PaymentMethod.LINEPAY,
+        PaymentMethod.APPLEPAY,
+        PaymentMethod.JKO,
+        PaymentMethod.UBEREATS,
+        PaymentMethod.FOODPANDA,
+        PaymentMethod.OTHER,
+    }
+)
+
+# Invoice states that mean a 統一發票 already exists at the MoF side and must be
+# 作廢 (same period) or 折讓 (C0701) by hand until the 加值中心 integration lands.
+_INVOICE_NEEDS_MANUAL: frozenset[InvoiceStatus] = frozenset(
+    {InvoiceStatus.ISSUED, InvoiceStatus.WINNER, InvoiceStatus.REDEEMED}
+)
+
+
+def _invoice_needs_manual_action(order: Order) -> bool:
+    if order.invoice_status is not None:
+        return order.invoice_status in _INVOICE_NEEDS_MANUAL
+    # Legacy ingest (POST /orders) stores invoice_number without ever stamping
+    # invoice_status — a number on file means an invoice was issued.
+    return order.invoice_number is not None
+
+
+async def refund_order(
+    session: AsyncSession,
+    order_id: uuid.UUID,
+    tenant_id: uuid.UUID,
+    *,
+    reason: str,
+    staff: StaffPrincipal,
+    override_employee_id: uuid.UUID | None = None,
+    override_pin: str | None = None,
+) -> OrderRefundResponse:
+    """Full refund of a CLOSED order → REFUNDED. Append-only reversal everywhere.
+
+    Money:
+      - Every original ``order_payments`` row gets a mirror row with the SAME
+        method and a NEGATIVE amount (``reference="refund:<orig id>"``,
+        ``paid_at=now``, ``fee_amount=0`` — processor fees are generally not
+        returned, the original fee stays booked). ``order_payments.amount``
+        has no CHECK constraint, and a signed row keeps payments append-only
+        (no UPDATE of the original tender) while letting "net paid" be a plain
+        SUM. The cash drawer reads the negative CASH rows as ``cash_refunds``
+        (see ``cash_drawer_service._expected_breakdown`` — sales and refunds
+        are split by sign, so nothing is subtracted twice).
+      - 儲值: the wallet credit is driven by ``customer_stored_value_ledger``
+        (``reason="spend"``, ``source_order_id`` = this order) — that ledger,
+        not the tender row, is where the member's money actually left. It is
+        returned via ``stored_value_service.refund`` (``reason="refund"``).
+      - Electronic tenders (credit / LINE Pay / …) are reversed on the books
+        only; ``gateway_action_required`` tells staff to 刷退 in the portal.
+    Points: every ``order.earn`` row for this order gets a negative
+      ``refund.reverse`` row and ``points_balance`` drops by the same amount
+      (it may go negative if the member already redeemed them — an honest
+      points debt keeps the cache equal to the ledger).
+    Stock: NOT restored — the food was cooked and served; ingredients are
+      consumed. (Contrast ``void_order``, which reverses stock_movements.)
+    Invoice: no automatic 折讓/作廢 (needs the 加值中心). When an invoice was
+      issued the response + audit carry ``invoice_action_required=True``.
+    Scope: full refund only — partial refunds are a later phase.
+    Auth: gated like 退菜 (``SensitiveAction.VOID_LINE``) via
+      ``authorize_sensitive``; the authorizer is the audit ``actor_id``. An
+      admin (店長後台) is pre-authorized with ``actor_id=None`` (no employee
+      row to point the FK at) and ``authorized_via="admin"``.
+    """
+    # Row-lock the header first so two terminals can't both pass the status
+    # check and double-refund. populate_existing guards against a stale
+    # identity-map copy of ``status``.
+    locked = (
+        await session.execute(
+            select(Order)
+            .where(Order.id == order_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if locked is None or locked.deleted_at is not None:
+        raise NotFoundError(f"order not found: {order_id}")
+    order = await _load_order_with_relations(session, order_id, tenant_id)
+    if order.status != OrderStatus.CLOSED:
+        msg = (
+            "order is already refunded"
+            if order.status == OrderStatus.REFUNDED
+            else f"only closed orders can be refunded (status={order.status.value})"
+        )
+        raise ConflictError(msg, details={"current_status": order.status.value})
+
+    actor_id, via = await _authorize_order_sensitive(
+        session,
+        order,
+        staff=staff,
+        override_employee_id=override_employee_id,
+        override_pin=override_pin,
+    )
+
+    now = datetime.now(UTC)
+
+    # ─── 1. Tender reversals (append through the relationship so the loaded
+    #        collection — and therefore the response — stays current) ───
+    originals = sorted(
+        (p for p in order.payments if p.amount > 0), key=lambda p: p.id
+    )
+    reversal_pairs: list[tuple[OrderPayment, OrderPayment]] = []
+    for orig in originals:
+        rev = OrderPayment(
+            tenant_id=order.tenant_id,
+            order_id=order.id,
+            method=orig.method,
+            amount=-orig.amount,
+            fee_amount=Decimal("0"),
+            reference=f"refund:{orig.id}",
+            paid_at=now,
+        )
+        order.payments.append(rev)
+        reversal_pairs.append((orig, rev))
+    await session.flush()
+
+    refund_total = sum((o.amount for o, _ in reversal_pairs), Decimal("0"))
+    cash_refunded = sum(
+        (o.amount for o, _ in reversal_pairs if o.method == PaymentMethod.CASH),
+        Decimal("0"),
+    )
+
+    # ─── 2. 儲值 wallet credit (net of anything already credited back) ───
+    sv_rows = (
+        await session.execute(
+            select(CustomerStoredValueLedger).where(
+                CustomerStoredValueLedger.source_order_id == order.id,
+                CustomerStoredValueLedger.reason.in_(("spend", "refund")),
+            )
+        )
+    ).scalars().all()
+    sv_net_spent: dict[uuid.UUID, Decimal] = {}
+    for row in sv_rows:
+        # spend rows are negative, refund rows positive → -sum = still owed back
+        sv_net_spent[row.customer_id] = sv_net_spent.get(row.customer_id, Decimal("0")) - row.delta
+    stored_value_refunded = Decimal("0")
+    for cust_id, owed in sorted(sv_net_spent.items()):
+        if owed <= 0:
+            continue
+        await stored_value_service.refund(
+            session,
+            cust_id,
+            owed,
+            tenant_id=order.tenant_id,
+            source_order_id=order.id,
+            actor_id=actor_id,
+            note=f"order {order.order_no} refunded: {reason}",
+        )
+        stored_value_refunded += owed
+
+    # ─── 3. Points claw-back ───
+    pt_rows = (
+        await session.execute(
+            select(CustomerPointsLedger).where(
+                CustomerPointsLedger.source_order_id == order.id,
+                # Net what is still outstanding from this order: points already
+                # expired by the nightly job (expire.batch carries the original
+                # row's source_order_id) must not be clawed back a second time.
+                CustomerPointsLedger.reason.in_(
+                    ("order.earn", "refund.reverse", "expire.batch")
+                ),
+            )
+        )
+    ).scalars().all()
+    pts_net: dict[uuid.UUID, Decimal] = {}
+    for row in pt_rows:
+        pts_net[row.customer_id] = pts_net.get(row.customer_id, Decimal("0")) + row.delta
+    points_reversed = Decimal("0")
+    for cust_id, earned in sorted(pts_net.items()):
+        if earned <= 0:
+            continue
+        customer = (
+            await session.execute(
+                select(Customer).where(Customer.id == cust_id).with_for_update()
+            )
+        ).scalar_one_or_none()
+        session.add(
+            CustomerPointsLedger(
+                tenant_id=order.tenant_id,
+                customer_id=cust_id,
+                delta=-earned,
+                reason="refund.reverse",
+                source_order_id=order.id,
+                note=f"order {order.order_no} refunded",
+            )
+        )
+        if customer is not None:
+            customer.points_balance = (customer.points_balance or Decimal("0")) - earned
+        points_reversed += earned
+    await session.flush()
+
+    # ─── 4. Header transition ───
+    invoice_action_required = _invoice_needs_manual_action(order)
+    before_status = order.status.value
+    order.status = OrderStatus.REFUNDED  # type: ignore[assignment]
+    order.refunded_at = now  # type: ignore[assignment]
+    order.refund_reason = reason  # type: ignore[assignment]
+    await session.flush()
+
+    reversals = [
+        RefundPaymentReversal(
+            original_payment_id=o.id,
+            reversal_payment_id=r.id,
+            method=o.method.value,
+            amount=r.amount,
+            gateway_action_required=o.method in _GATEWAY_METHODS,
+        )
+        for o, r in reversal_pairs
+    ]
+    invoice_note = (
+        f"發票 {order.invoice_number or '(無號碼)'} 已開立:請至加值中心人工開立折讓(C0701)或作廢"
+        if invoice_action_required
+        else None
+    )
+
+    await audit(
+        session,
+        action="order.refunded",
+        tenant_id=order.tenant_id,
+        store_id=order.store_id,
+        actor_id=actor_id,
+        target=("orders", order.id),
+        before={"status": before_status},
+        after={
+            "status": OrderStatus.REFUNDED.value,
+            "authorized_via": via,
+            "refund_total": str(refund_total),
+            "cash_refunded": str(cash_refunded),
+            "stored_value_refunded": str(stored_value_refunded),
+            "points_reversed": str(points_reversed),
+            "payment_reversals": [
+                {"method": x.method, "amount": str(x.amount),
+                 "gateway_action_required": x.gateway_action_required}
+                for x in reversals
+            ],
+            "invoice_action_required": invoice_action_required,
+            "invoice_number": order.invoice_number,
+        },
+        reason=reason,
+    )
+
+    logger.info(
+        "order.refunded order_id=%s refund_total=%s cash=%s stored_value=%s points=%s via=%s",
+        order.id, refund_total, cash_refunded, stored_value_refunded, points_reversed, via,
+    )
+
+    refunded_at_tpe = _to_tpe(now)
+    assert refunded_at_tpe is not None
+    return OrderRefundResponse(
+        order=order_to_response(order),
+        refunded_at=refunded_at_tpe,
+        refund_reason=reason,
+        authorized_by=actor_id,
+        authorized_via=via,  # type: ignore[arg-type]
+        refund_total=refund_total,
+        cash_refunded=cash_refunded,
+        stored_value_refunded=stored_value_refunded,
+        payment_reversals=reversals,
+        points_reversed=points_reversed,
+        invoice_action_required=invoice_action_required,
+        invoice_number=order.invoice_number,
+        invoice_note=invoice_note,
+    )
+
+
+# ──────────────────────────────────────────────────────────────────────────
 # Net-revenue computation (delegates to the discount_resolver calc engine)
 # ──────────────────────────────────────────────────────────────────────────
 
 
-def _compute_net_revenue(order: Order) -> Decimal:
+def compute_net_revenue(order: Order) -> Decimal:
     """Net revenue = subtotal after running the discount stack through
     ``resolve_discounts``.
 
@@ -835,10 +1230,18 @@ def _compute_net_revenue(order: Order) -> Decimal:
     return output.net_revenue
 
 
+# Backwards-compatible private alias (reports / pnl / pos services use it).
+_compute_net_revenue = compute_net_revenue
+
+
 __all__ = [
+    "accrue_points_and_notify",
     "close_order",
+    "compute_net_revenue",
     "create_order",
+    "ensure_order_access",
     "get_order",
     "order_to_response",
+    "refund_order",
     "void_order",
 ]

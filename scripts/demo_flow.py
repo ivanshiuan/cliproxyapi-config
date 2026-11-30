@@ -1,6 +1,6 @@
 """End-to-end demo flow.
 
-Starts the FastAPI app in-process, then drives one full POS day:
+Starts the FastAPI app in-process, signs in as 店長 (/admin/login), then drives one full POS day:
 
     1. 員工上班打卡 (POST /clock/in)
     2. 顧客來客一張單 (POST /orders) — 2 漢堡 + 1 飲料 + comp 折扣
@@ -29,6 +29,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from sqlalchemy import func, select
 
+from restaurant_api.config import get_settings
 from restaurant_api.database import dispose_engine, get_sessionmaker
 from restaurant_api.main import app
 from restaurant_api.models import (
@@ -142,6 +143,20 @@ async def run_demo() -> int:
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        # ─────────────────────────────────────────────────────────────
+        # /orders now requires a login. Sign in through the REAL endpoint
+        # (POST /admin/login with the configured passcode) so the demo also
+        # exercises the production auth path; the httpx cookie jar then carries
+        # the signed admin_session cookie on every later call.
+        _step(0, "店長後台登入 (POST /admin/login)")
+        r = await client.post(
+            "/admin/login", json={"passcode": get_settings().admin_passcode}
+        )
+        if r.status_code != 200:
+            _fail(f"admin login failed: {r.status_code} {r.text[:200]}")
+            return 1
+        _ok("已取得 admin_session cookie — 之後的 /orders 呼叫皆帶登入身分")
+
         # ─────────────────────────────────────────────────────────────
         _step(1, f"員工上班打卡：{employee_name}")
         r = await client.post(

@@ -13,8 +13,8 @@ import uuid
 
 from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect, status
 
-from ..api.deps import DbSession, TenantId
-from ..api.pos_auth import PosActor
+from ..api.deps import DbSession, Messenger, TenantId
+from ..api.pos_auth import PosActor, PosPrincipal
 from ..config import get_settings
 from ..database import get_sessionmaker
 from ..schemas.orders import OrderResponse
@@ -22,6 +22,7 @@ from ..schemas.pos_orders import (
     CheckoutCashRequest,
     CheckoutQuote,
     CheckoutResult,
+    CustomerBindRequest,
     DiscountApplyRequest,
     LineAddRequest,
     LineUpdateRequest,
@@ -232,6 +233,48 @@ async def get_session_order(
     )
 
 
+def _actor_id(principal: PosPrincipal | None) -> uuid.UUID | None:
+    """Audit actor = the logged-in POS employee (real FK), else None."""
+    return principal.employee_id if principal is not None else None
+
+
+@router.post(
+    "/sessions/{session_id}/customer",
+    response_model=OrderResponse,
+    summary="結帳前綁定會員到此桌現行訂單 (OPEN 才可; 結帳後 409)",
+)
+async def bind_customer(
+    session_id: uuid.UUID,
+    payload: CustomerBindRequest,
+    session: DbSession,
+    tenant_id: TenantId,
+    principal: PosActor,
+) -> OrderResponse:
+    return await pos_order_service.bind_customer(
+        session,
+        session_id,
+        payload.customer_id,
+        tenant_id=tenant_id,
+        actor_id=_actor_id(principal),
+    )
+
+
+@router.delete(
+    "/sessions/{session_id}/customer",
+    response_model=OrderResponse,
+    summary="解除會員綁定 (OPEN 才可; 結帳後 409)",
+)
+async def unbind_customer(
+    session_id: uuid.UUID,
+    session: DbSession,
+    tenant_id: TenantId,
+    principal: PosActor,
+) -> OrderResponse:
+    return await pos_order_service.unbind_customer(
+        session, session_id, tenant_id=tenant_id, actor_id=_actor_id(principal)
+    )
+
+
 @router.post(
     "/sessions/{session_id}/lines",
     response_model=OrderResponse,
@@ -309,8 +352,11 @@ async def takeout_sale(
     payload: TakeoutSaleRequest,
     session: DbSession,
     tenant_id: TenantId,
+    messenger: Messenger,
 ) -> CheckoutResult:
-    return await pos_order_service.takeout_sale(session, payload, tenant_id=tenant_id)
+    return await pos_order_service.takeout_sale(
+        session, payload, tenant_id=tenant_id, messenger=messenger
+    )
 
 
 @router.get(
@@ -352,9 +398,10 @@ async def pay_partial(
     payload: PartialPayRequest,
     session: DbSession,
     tenant_id: TenantId,
+    messenger: Messenger,
 ) -> PartialPayResult:
     return await pos_order_service.pay_partial(
-        session, session_id, payload, tenant_id=tenant_id
+        session, session_id, payload, tenant_id=tenant_id, messenger=messenger
     )
 
 
@@ -368,9 +415,10 @@ async def checkout_cash(
     payload: CheckoutCashRequest,
     session: DbSession,
     tenant_id: TenantId,
+    messenger: Messenger,
 ) -> CheckoutResult:
     return await pos_order_service.checkout_cash(
-        session, session_id, payload, tenant_id=tenant_id
+        session, session_id, payload, tenant_id=tenant_id, messenger=messenger
     )
 
 

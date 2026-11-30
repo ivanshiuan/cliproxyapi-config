@@ -205,6 +205,63 @@ async def spend(
     )
 
 
+async def refund(
+    session: AsyncSession,
+    customer_id: uuid.UUID,
+    amount: Decimal,
+    *,
+    tenant_id: uuid.UUID,
+    source_order_id: uuid.UUID,
+    actor_id: uuid.UUID | None = None,
+    note: str | None = None,
+) -> StoredValueBalanceResponse:
+    """Credit stored value back to the wallet for a refunded order.
+
+    Writes a POSITIVE ``reason="refund"`` ledger row linked to the order and
+    bumps the cached balance under the same ``FOR UPDATE`` lock as spend — so
+    ``stored_value_balance`` stays equal to the ledger sum. Unlike ``top_up``
+    no promotional bonus is granted (a refund returns exactly what was spent).
+    """
+    if amount <= 0:
+        raise ConflictError(
+            message="stored-value refund amount must be positive",
+            details={"amount": str(amount)},
+        )
+    customer = await _lock_customer(session, customer_id, tenant_id)
+    before = customer.stored_value_balance or Decimal("0")
+
+    session.add(
+        CustomerStoredValueLedger(
+            tenant_id=tenant_id,
+            customer_id=customer.id,
+            delta=amount,
+            reason="refund",
+            source_order_id=source_order_id,
+            note=note,
+        )
+    )
+    customer.stored_value_balance = before + amount
+    await session.flush()
+
+    await audit(
+        session,
+        action="customer.stored_value_refund",
+        tenant_id=tenant_id,
+        actor_id=actor_id,
+        target=("customers", customer.id),
+        before={"stored_value_balance": str(before)},
+        after={
+            "stored_value_balance": str(customer.stored_value_balance),
+            "amount": str(amount),
+            "source_order_id": str(source_order_id),
+        },
+        reason=note or "stored value refund",
+    )
+    return StoredValueBalanceResponse(
+        customer_id=customer.id, stored_value_balance=customer.stored_value_balance
+    )
+
+
 async def get_balance(
     session: AsyncSession, customer_id: uuid.UUID, *, tenant_id: uuid.UUID
 ) -> StoredValueBalanceResponse:
@@ -254,6 +311,7 @@ __all__ = [
     "bonus_for",
     "get_balance",
     "list_ledger",
+    "refund",
     "spend",
     "top_up",
 ]

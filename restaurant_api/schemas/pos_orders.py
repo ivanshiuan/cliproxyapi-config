@@ -15,7 +15,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
-from .orders import OrderResponse
+from .orders import OrderCustomer, OrderResponse
 from .pos_auth import ManagerOverride
 
 
@@ -121,6 +121,22 @@ class CheckoutCashRequest(InvoiceInfoFields):
     actor_id: UUID | None = None
 
 
+class CollectOnlineTakeoutRequest(CheckoutCashRequest):
+    """線上外帶取餐收款 — cash checkout plus an optional member to credit points
+    to (the customer reports their phone at pickup; cashier looks it up via
+    ``GET /customers/lookup`` and passes the id here)."""
+
+    customer_id: UUID | None = None
+
+
+class CustomerBindRequest(BaseModel):
+    """綁定會員到桌次的現行訂單 (結帳前)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    customer_id: UUID
+
+
 class TakeoutItem(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -136,6 +152,8 @@ class TakeoutSaleRequest(InvoiceInfoFields):
     items: list[TakeoutItem] = Field(min_length=1, max_length=50)
     tendered: StrictDecimal = Field(ge=Decimal("0"))
     actor_id: UUID | None = None
+    # Optional member to credit points to (looked up via GET /customers/lookup).
+    customer_id: UUID | None = None
 
 
 class OnlineTakeoutRequest(BaseModel):
@@ -201,6 +219,8 @@ class CheckoutQuote(BaseModel):
     # 自動折扣規則 (#10): the applied rule's label (e.g. "自動折扣: 滿千折百"),
     # already included in discount_total/net — display-only for the till UI.
     auto_discount: str | None = None
+    # Member bound to the bill (null = none). Phone is masked.
+    customer: OrderCustomer | None = None
 
 
 class ServiceChargeRequest(BaseModel):
@@ -230,6 +250,9 @@ class PartialPayResult(BaseModel):
     change: Decimal
     remaining: Decimal
     closed: bool  # True when the bill is settled → order + seating closed
+    # Member points awarded by THIS payment (non-zero only when it settled the
+    # bill and a member is bound); 0 otherwise.
+    points_earned: Decimal = Decimal("0")
 
 
 class CheckoutResult(BaseModel):
@@ -239,12 +262,16 @@ class CheckoutResult(BaseModel):
     total: Decimal
     tendered: Decimal
     change: Decimal
+    # Member points awarded for this order (0 when no member is bound).
+    points_earned: Decimal = Decimal("0")
 
 
 __all__ = [
     "CheckoutCashRequest",
     "CheckoutQuote",
     "CheckoutResult",
+    "CollectOnlineTakeoutRequest",
+    "CustomerBindRequest",
     "DiscountApplyRequest",
     "InvoiceInfoFields",
     "LineAddRequest",

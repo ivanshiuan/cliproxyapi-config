@@ -97,10 +97,16 @@ def test_models_metadata_has_30_tables():
         "combo_components",
         # 自動折扣規則 — P7 #10 (1)
         "discount_rules",
+        # CRM 關係層 — 對標 Twenty CRM (5, docs/29)
+        "customer_notes",
+        "customer_tasks",
+        "customer_tags",
+        "customer_tag_links",
+        "customer_interactions",
     }
     actual = set(Base.metadata.tables.keys())
     assert actual == expected, f"missing: {expected - actual}; extra: {actual - expected}"
-    assert len(Base.metadata.tables) == 41
+    assert len(Base.metadata.tables) == 46
 
 
 def test_money_columns_are_numeric_14_4():
