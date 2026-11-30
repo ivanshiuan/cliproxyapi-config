@@ -92,6 +92,28 @@
   .toast.show { opacity: 1; }
   .toast.err { border-color: var(--danger); color: #ffd0d0; }
   .empty { color: var(--muted); text-align: center; padding: 40px 0; }
+  /* 結帳綁會員 */
+  .member-chip {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    background: var(--panel2); border: 1px solid var(--accent); border-radius: 12px;
+    padding: 8px 10px; margin: 4px 0 8px;
+  }
+  .member-chip .who { flex: 1; min-width: 150px; }
+  .member-chip .who b { font-size: 15px; }
+  .member-chip .meta { color: var(--muted); font-size: 12px; }
+  .member-chip button { padding: 4px 10px; flex: 0 0 auto; }
+  .tier { font-size: 12px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line);
+    color: var(--muted); margin-left: 4px; white-space: nowrap; }
+  .tier-silver { color: #c9d1dd; border-color: #6d7685; }
+  .tier-gold { color: #f2c94c; border-color: #8a6d1f; }
+  .tier-platinum { color: #c7b8ff; border-color: #6b5bb3; }
+  .member-card {
+    background: var(--panel2); border-radius: 10px; padding: 10px 12px; margin: 6px 0;
+    display: flex; flex-direction: column; gap: 3px;
+  }
+  .member-card .pts { color: var(--ok); font-variant-numeric: tabular-nums; }
+  .member-msg { font-size: 13px; margin: 6px 2px; color: var(--muted); }
+  .member-msg.err { color: #ff9a9a; }
 </style>
 </head>
 <body>
@@ -188,11 +210,14 @@ let empCache = [];       // store employees, for login + manager-override picker
 
 const $ = (id) => document.getElementById(id);
 
-function toast(msg, isErr) {
+let toastTimer = null;
+function toast(msg, isErr, ms) {
   const t = $("toast");
   t.textContent = msg;
   t.className = "toast show" + (isErr ? " err" : "");
-  setTimeout(() => (t.className = "toast"), 2200);
+  // A newer toast must not be cut short by an older toast's timer.
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.className = "toast"), ms || 2200);
 }
 
 async function api(path, opts) {
@@ -505,7 +530,14 @@ async function loadOrder(s) {
     const items = await loadMenuCache();
     const recs = await loadRecommendations([...new Set(order.lines.map((l) => l.menu_item_id))]);
     const total = order.lines.reduce((a, l) => a + Number(l.line_total), 0);
+    const cust = order.customer;
     panel.innerHTML = `
+      ${cust ? `<div class="member-chip" id="memberChip">
+        <span class="who">👤 <b>${escapeHtml(cust.display_name)}</b>${tierBadge(cust.tier)}
+          <span class="meta"> · ${fmtPts(cust.points_balance)} 點${cust.phone_masked ? ` · ${escapeHtml(cust.phone_masked)}` : ""}</span></span>
+        <button class="ghost" id="memberSwapBtn" onclick="memberPrompt('${s.id}')">換人</button>
+        <button class="ghost" id="memberUnbindBtn" onclick="unbindMember('${s.id}')">解除</button>
+      </div>` : ""}
       <div style="font-weight:600;margin:6px 0">本桌帳單</div>
       <div class="menu-list">
         ${order.lines.length ? order.lines.filter((l) => !l.combo_parent_id).map((l) => {
@@ -550,6 +582,7 @@ async function loadOrder(s) {
         </div>`).join("") : `<div class="empty" style="padding:14px">尚無菜單品項</div>`}
       </div>
       <div class="actions" style="margin-top:12px">
+        <button class="ghost" id="memberBtn" onclick="memberPrompt('${s.id}')">👤 會員</button>
         <button class="ghost" onclick="serviceChargePrompt('${s.id}')"
           ${order.lines.length ? "" : "disabled"}>服務費</button>
         <button class="ghost" onclick="discountPrompt('${s.id}')"
@@ -691,6 +724,133 @@ async function serviceChargePrompt(sessionId) {
   acts.append(mkBtn("移除服務費", "ghost", () => setRate("0", "已移除服務費")));
 }
 
+// ─── 結帳綁會員 (電話查會員 → 綁定到帳單 / 外帶單，結帳累積點數) ───
+const TIER_LABEL = { regular: "一般", silver: "銀卡", gold: "金卡", platinum: "白金" };
+function tierBadge(tier) {
+  return `<span class="tier tier-${escapeHtml(tier)}">${escapeHtml(TIER_LABEL[tier] || tier)}</span>`;
+}
+// Points arrive as Decimal strings ("20.0000"). Trim with string ops only —
+// never parse to float: "20.0000" → "20", "12.5000" → "12.5".
+function fmtPts(v) {
+  let s = String(v == null ? "0" : v).trim();
+  if (s.includes(".")) s = s.replace(/0+$/, "").replace(/\.$/, "");
+  return s === "" || s === "-0" ? "0" : s;
+}
+function ptsPositive(v) {
+  const s = String(v == null ? "0" : v).trim();
+  return !s.startsWith("-") && /[1-9]/.test(s);
+}
+// "🎁 林先生 本次獲得 40 點" when the settle actually earned points, else "".
+function pointsMsg(member, earned) {
+  if (!ptsPositive(earned)) return "";
+  const who = member && member.display_name ? member.display_name : "會員";
+  return ` · 🎁 ${who} 本次獲得 ${fmtPts(earned)} 點`;
+}
+function memberLookupErrMsg(e) {
+  if (e.status === 404) return "查無此會員 — 請確認電話，或請客人先加入會員。";
+  if (e.status === 422) return "電話格式不正確 — 請輸入 09 開頭手機或 +886 號碼。";
+  if (e.status === 409) return "這支電話對應多位會員，無法判斷 — 請店長到後台合併會員資料。";
+  return "查詢失敗：" + e.message;
+}
+function memberCardHtml(c) {
+  return `<div class="member-card" data-member-id="${escapeHtml(c.id)}">
+    <div><b style="font-size:16px">${escapeHtml(c.display_name)}</b>${tierBadge(c.tier)}</div>
+    <div class="meta" style="color:var(--muted);font-size:13px">
+      ${escapeHtml(c.phone_masked || "")} · ${c.has_line ? "✅ 已綁 LINE（結帳推播收據）" : "未綁 LINE"}</div>
+    <div>點數 <span class="pts">${fmtPts(c.points_balance)}</span> 點</div>
+  </div>`;
+}
+
+// Reusable phone-lookup widget rendered into `box`.
+//   opts.prefix      — id prefix for the inputs (Playwright hooks + uniqueness)
+//   opts.selected    — currently chosen member (shows a chip + 移除 instead)
+//   opts.pickLabel   — inline button after a hit (e.g. "選定"); omit for none
+//   opts.onPick(c)   — called by the inline button
+//   opts.onFound(c)  — called after every lookup (c = null on miss/error)
+//   opts.onClear()   — 移除 the selected member
+function mountMemberPicker(box, opts) {
+  const p = opts.prefix;
+  if (opts.selected) {
+    const c = opts.selected;
+    box.innerHTML = `<div class="member-chip">
+      <span class="who">👤 <b>${escapeHtml(c.display_name)}</b>${tierBadge(c.tier)}
+        <span class="meta"> · ${fmtPts(c.points_balance)} 點 · ${escapeHtml(c.phone_masked || "")}</span></span>
+      <button class="ghost" id="${p}Clear">移除</button></div>`;
+    $(`${p}Clear`).onclick = () => opts.onClear && opts.onClear();
+    return;
+  }
+  box.innerHTML = `<div class="row" style="margin-bottom:4px">
+      <input id="${p}Phone" type="tel" inputmode="tel" autocomplete="off" maxlength="20" style="min-width:0"
+        placeholder="會員電話 0912-345-678" />
+      <button class="ghost" id="${p}Search" style="flex:0 0 auto">查詢</button></div>
+    <div id="${p}Result"></div>`;
+  const input = $(`${p}Phone`), res = $(`${p}Result`);
+  const run = async () => {
+    const phone = input.value.trim();
+    if (!phone) { res.innerHTML = `<div class="member-msg err">請輸入電話</div>`; return; }
+    res.innerHTML = `<div class="member-msg">查詢中…</div>`;
+    try {
+      const c = await api(`/customers/lookup?phone=${encodeURIComponent(phone)}`);
+      res.innerHTML = memberCardHtml(c) + (opts.pickLabel
+        ? `<button class="primary" id="${p}Pick" style="width:100%">${escapeHtml(opts.pickLabel)}</button>` : "");
+      if (opts.pickLabel) $(`${p}Pick`).onclick = () => opts.onPick(c);
+      opts.onFound && opts.onFound(c);
+    } catch (e) {
+      res.innerHTML = `<div class="member-msg err">${escapeHtml(memberLookupErrMsg(e))}</div>`;
+      opts.onFound && opts.onFound(null);
+    }
+  };
+  $(`${p}Search`).onclick = run;
+  input.onkeydown = (ev) => { if (ev.key === "Enter") run(); };
+}
+
+// 會員 sheet on the table bill. Replaces #tmBody → every exit path must go
+// through reopenOrder() (not loadOrder) to rebuild #orderPanel.
+async function memberPrompt(sessionId) {
+  let current = null;
+  try { current = (await api(`/tables/sessions/${sessionId}/order`)).customer; } catch {}
+  const body = $("tmBody");
+  body.innerHTML = `
+    <div style="font-weight:700;margin:6px 0">${current ? "更換會員" : "綁定會員"}</div>
+    <div class="sub">${current
+      ? `目前：${escapeHtml(current.display_name)}（${escapeHtml(TIER_LABEL[current.tier] || current.tier)}）— 查詢新電話即可換人。`
+      : "輸入客人電話查詢會員，綁定後結帳自動累積點數。"}</div>
+    <div id="mbPicker"></div>`;
+  const acts = $("tmActions"); acts.innerHTML = "";
+  let found = null;
+  const bindBtn = mkBtn("綁定", "primary", async () => {
+    if (!found) return toast("請先查詢會員", true);
+    try {
+      await api(`/tables/sessions/${sessionId}/customer`, {
+        method: "POST", body: JSON.stringify({ customer_id: found.id }),
+      });
+      reopenOrder(sessionId);
+      toast(`已綁定會員 ${found.display_name}`);
+    } catch (e) { toast(e.message, true); }
+  });
+  bindBtn.id = "mbBindBtn"; bindBtn.disabled = true;
+  acts.append(bindBtn);
+  if (current) {
+    const ub = mkBtn("解除綁定", "ghost", () => unbindMember(sessionId));
+    ub.id = "mbUnbindBtn"; acts.append(ub);
+  }
+  const cancel = mkBtn("取消", "ghost", () => reopenOrder(sessionId));
+  cancel.id = "mbCancelBtn"; acts.append(cancel);
+  mountMemberPicker($("mbPicker"), {
+    prefix: "mb",
+    onFound: (c) => { found = c; bindBtn.disabled = !c; },
+  });
+  $("mbPhone").focus();
+}
+
+async function unbindMember(sessionId) {
+  try {
+    await api(`/tables/sessions/${sessionId}/customer`, { method: "DELETE" });
+    reopenOrder(sessionId);
+    toast("已解除會員綁定");
+  } catch (e) { toast(e.message, true); }
+}
+
 async function checkoutPrompt(sessionId) {
   const body = $("tmBody");
   body.innerHTML = `<div class="empty">計算應收…</div>`;
@@ -707,6 +867,9 @@ async function checkoutPrompt(sessionId) {
     <div style="font-weight:700;font-size:18px;margin:6px 0">結帳 · 應收 $${remaining.toFixed(0)}</div>
     <div class="sub">原價 $${Number(q.gross).toFixed(0)}${disc > 0 ? ` − 折扣 $${disc.toFixed(0)}` : ""}${charge > 0 ? ` ＋ 服務費 $${charge.toFixed(0)}` : ""}${paid > 0 ? ` − 已收 $${paid.toFixed(0)}` : ""}</div>
     ${q.auto_discount ? `<div class="sub" style="color:var(--ok)">🏷️ ${escapeHtml(q.auto_discount)}（已自動套用）</div>` : ""}
+    <div class="sub" id="coMember">${q.customer
+      ? `👤 會員 ${escapeHtml(q.customer.display_name)}${tierBadge(q.customer.tier)} · 結清後累積點數`
+      : "未綁會員（需累積點數請先回帳單按「👤 會員」）"}</div>
     <div class="row"><label>收現</label>
       <input id="tendered" type="number" value="${remaining}" min="0" /></div>
     <div class="row"><label>本次結清</label>
@@ -733,14 +896,18 @@ async function checkoutPrompt(sessionId) {
         const res = await api(`/tables/sessions/${sessionId}/checkout`, {
           method: "POST", body: JSON.stringify({ tendered: String(tendered) }),
         });
-        closeModal(); toast(`結帳完成 · 找零 $${Number(res.change).toFixed(0)}`); refresh();
+        const pm = pointsMsg(q.customer, res.points_earned);
+        closeModal(); toast(`結帳完成 · 找零 $${Number(res.change).toFixed(0)}${pm}`, false, pm ? 6000 : 0); refresh();
       } else {
         // 拆單: partial payment; bill stays open until settled.
         const res = await api(`/tables/sessions/${sessionId}/pay`, {
           method: "POST",
           body: JSON.stringify({ amount: String(amt), tendered: String(tendered) }),
         });
-        if (res.closed) { closeModal(); toast("已收齊 · 結單結桌"); refresh(); }
+        if (res.closed) {
+          const pm = pointsMsg(q.customer, res.points_earned);
+          closeModal(); toast(`已收齊 · 結單結桌${pm}`, false, pm ? 6000 : 0); refresh();
+        }
         else { toast(`已收 $${amt.toFixed(0)} · 找零 $${Number(res.change).toFixed(0)} · 尚欠 $${Number(res.remaining).toFixed(0)}`); checkoutPrompt(sessionId); }
       }
     } catch (e) { toast(e.message, true); }
@@ -847,9 +1014,11 @@ $("resvBtn").onclick = showReservations;
 
 // ─── 外帶快速單 (點餐 + 現金結帳一步完成，不綁桌) ───
 const toCart = new Map(); // menu_item_id -> qty
+let toMember = null;      // selected member for this takeout sale (lookup result)
 async function showTakeout() {
   if (!storeId) return toast("先指定門市", true);
   toCart.clear();
+  toMember = null;
   $("tmTitle").textContent = "外帶快速單";
   $("tmSub").textContent = "點品項加入，輸入收現一次完成結帳。";
   await loadMenuCache();
@@ -879,24 +1048,35 @@ function renderTakeout() {
     <div style="display:flex;justify-content:space-between;margin:10px 2px;font-weight:700">
       <span>合計 ${count} 件</span><span class="price">$${sum.toFixed(0)}</span>
     </div>
+    <div style="font-weight:600;margin:8px 0 4px">👤 會員 <span class="sub">（選填，結帳累積點數）</span></div>
+    <div id="toMemberBox"></div>
     <div class="row"><label>收現</label>
       <input id="toTendered" type="number" value="${sum}" min="${sum}" /></div>`;
+  // Member box re-mounts by itself on pick/remove so the cart and tendered
+  // amount aren't reset.
+  const mountTo = () => mountMemberPicker($("toMemberBox"), {
+    prefix: "to", selected: toMember, pickLabel: "選定此會員",
+    onPick: (c) => { toMember = c; mountTo(); },
+    onClear: () => { toMember = null; mountTo(); },
+  });
+  mountTo();
   const acts = $("tmActions"); acts.innerHTML = "";
   acts.append(mkBtn(`結帳 ($${sum.toFixed(0)})`, "primary", async () => {
     if (!count) return toast("請先點餐", true);
     const tendered = $("toTendered").value;
     if (Number(tendered) < sum) return toast("收現不足", true);
     try {
-      const res = await api("/tables/takeout", {
-        method: "POST",
-        body: JSON.stringify({
-          store_id: storeId,
-          items: [...toCart.entries()].map(([menu_item_id, qty]) => ({ menu_item_id, qty: String(qty) })),
-          tendered: String(tendered),
-        }),
-      });
+      const payload = {
+        store_id: storeId,
+        items: [...toCart.entries()].map(([menu_item_id, qty]) => ({ menu_item_id, qty: String(qty) })),
+        tendered: String(tendered),
+      };
+      if (toMember) payload.customer_id = toMember.id;
+      const res = await api("/tables/takeout", { method: "POST", body: JSON.stringify(payload) });
+      const pm = pointsMsg(toMember, res.points_earned);
       closeModal();
-      toast(`外帶完成 · 單號 ${res.order.order_no.slice(-6)} · 找零 $${Number(res.change).toFixed(0)}`);
+      toast(`外帶完成 · 單號 ${res.order.order_no.slice(-6)} · 找零 $${Number(res.change).toFixed(0)}${pm}`,
+        false, pm ? 6000 : 0);
     } catch (e) { toast(e.message, true); }
   }));
 }
@@ -951,16 +1131,28 @@ function collectOnlineTakeoutPrompt(orderId, total) {
   const body = $("tmBody");
   body.innerHTML = `<div style="font-weight:700;margin:6px 0">收款並交付</div>
     <div class="row"><label>應收</label><span class="price" style="align-self:center">$${total.toFixed(0)}</span></div>
-    <div class="row"><label>收現</label><input id="otTendered" type="number" value="${total}" min="${total}" /></div>`;
+    <div class="row"><label>收現</label><input id="otTendered" type="number" value="${total}" min="${total}" /></div>
+    <div style="font-weight:600;margin:8px 0 4px">👤 會員 <span class="sub">（選填，客人報電話即可累積點數）</span></div>
+    <div id="otMemberBox"></div>`;
+  let otMember = null;
+  const mountOt = () => mountMemberPicker($("otMemberBox"), {
+    prefix: "ot", selected: otMember, pickLabel: "選定此會員",
+    onPick: (c) => { otMember = c; mountOt(); },
+    onClear: () => { otMember = null; mountOt(); },
+  });
+  mountOt();
   const acts = $("tmActions"); acts.innerHTML = "";
   acts.append(mkBtn("確認收款", "primary", async () => {
     const tendered = $("otTendered").value;
     if (Number(tendered) < total) return toast("收現不足", true);
     try {
+      const payload = { tendered: String(tendered) };
+      if (otMember) payload.customer_id = otMember.id;
       const res = await api(`/online-takeout/${orderId}/collect`, {
-        method: "POST", body: JSON.stringify({ tendered: String(tendered) }),
+        method: "POST", body: JSON.stringify(payload),
       });
-      toast(`已收款交付 · 找零 $${Number(res.change).toFixed(0)}`);
+      const pm = pointsMsg(otMember, res.points_earned);
+      toast(`已收款交付 · 找零 $${Number(res.change).toFixed(0)}${pm}`, false, pm ? 6000 : 0);
       showOnlineTakeout();
     } catch (e) { toast(e.message, true); }
   }));
