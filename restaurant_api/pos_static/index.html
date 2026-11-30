@@ -747,6 +747,7 @@ function pointsMsg(member, earned) {
   return ` · 🎁 ${who} 本次獲得 ${fmtPts(earned)} 點`;
 }
 function memberLookupErrMsg(e) {
+  if (e.status === 401) return "請先登入收銀（右上角「未登入」）才能查會員。";
   if (e.status === 404) return "查無此會員 — 請確認電話，或請客人先加入會員。";
   if (e.status === 422) return "電話格式不正確 — 請輸入 09 開頭手機或 +886 號碼。";
   if (e.status === 409) return "這支電話對應多位會員，無法判斷 — 請店長到後台合併會員資料。";

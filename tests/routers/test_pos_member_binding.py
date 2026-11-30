@@ -21,7 +21,7 @@ import pytest_asyncio
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from restaurant_api.api.auth import AdminPrincipal, require_admin
+from restaurant_api.api.auth import COOKIE_NAME, AdminPrincipal, make_session_token, require_admin
 from restaurant_api.api.deps import get_current_tenant_id, get_db, get_line_messenger
 from restaurant_api.api.pos_auth import PosPrincipal, make_pos_token
 from restaurant_api.config import get_settings
@@ -222,7 +222,9 @@ async def test_bind_unbind_swap_and_bill_shows_masked_member(
     manager: Employee,
 ) -> None:
     sess = await _open(client, seed_store)
-    a = await _member(db_session, seed_tenant, name="甲", phone="0912345678", tier=CustomerTier.GOLD)
+    a = await _member(
+        db_session, seed_tenant, name="甲", phone="0912345678", tier=CustomerTier.GOLD
+    )
     b = await _member(db_session, seed_tenant, name="乙", phone="0922333444")
 
     # Unbound bill -> customer null.
@@ -388,7 +390,9 @@ async def test_discount_reduces_points_base_and_service_charge_excluded(
     c1 = await _member(db_session, seed_tenant)
     sess = await _open(client, seed_store, "1000")
     await _bind(client, sess, c1)
-    d = await client.post(f"/tables/sessions/{sess}/discount", json={"kind": "percent", "value": "0.1"})
+    d = await client.post(
+        f"/tables/sessions/{sess}/discount", json={"kind": "percent", "value": "0.1"}
+    )
     assert d.status_code == 200, d.text
     co = await client.post(f"/tables/sessions/{sess}/checkout", json={"tendered": "1000"})
     assert Decimal(co.json()["total"]) == Decimal("900")
@@ -494,7 +498,9 @@ async def test_partial_pay_credits_only_when_settled_and_once(
     c = await _member(db_session, seed_tenant)
     await _bind(client, sess, c)
 
-    p1 = await client.post(f"/tables/sessions/{sess}/pay", json={"amount": "400", "tendered": "400"})
+    p1 = await client.post(
+        f"/tables/sessions/{sess}/pay", json={"amount": "400", "tendered": "400"}
+    )
     assert p1.status_code == 200, p1.text
     assert p1.json()["closed"] is False
     assert Decimal(p1.json()["points_earned"]) == Decimal("0")
@@ -502,7 +508,9 @@ async def test_partial_pay_credits_only_when_settled_and_once(
     assert c.points_balance == Decimal("0") and c.last_visit_at is None
     assert await _ledger_sum(db_session, c.id) == Decimal("0")
 
-    p2 = await client.post(f"/tables/sessions/{sess}/pay", json={"amount": "600", "tendered": "600"})
+    p2 = await client.post(
+        f"/tables/sessions/{sess}/pay", json={"amount": "600", "tendered": "600"}
+    )
     assert p2.status_code == 200, p2.text
     assert p2.json()["closed"] is True
     assert Decimal(p2.json()["points_earned"]) == Decimal("10")
@@ -723,13 +731,17 @@ async def test_referred_member_first_in_store_spend_qualifies_referral(
     assert ref.status == ReferralStatus.QUALIFIED
     assert str(ref.qualifying_order_id) == co.json()["order"]["id"]
     bonus = (
-        await db_session.execute(
-            select(CustomerPointsLedger).where(
-                CustomerPointsLedger.customer_id == referrer.id,
-                CustomerPointsLedger.reason == "referral.bonus",
+        (
+            await db_session.execute(
+                select(CustomerPointsLedger).where(
+                    CustomerPointsLedger.customer_id == referrer.id,
+                    CustomerPointsLedger.reason == "referral.bonus",
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     assert len(bonus) == 1
 
 
@@ -811,12 +823,16 @@ async def test_vip_dormancy_job_sees_last_visit_from_pos_checkout(
     created = await run_dormant_vip_followups(db_session, now=now, tenant_id=seed_tenant.id)
     assert created == 1
     tasks = (
-        await db_session.execute(
-            select(CustomerTask).where(
-                CustomerTask.tenant_id == seed_tenant.id, CustomerTask.customer_id == c.id
+        (
+            await db_session.execute(
+                select(CustomerTask).where(
+                    CustomerTask.tenant_id == seed_tenant.id, CustomerTask.customer_id == c.id
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     assert len(tasks) == 1
 
 
@@ -829,8 +845,12 @@ async def test_lookup_exact_match_minimal_fields_and_masked(
     client: httpx.AsyncClient, db_session: AsyncSession, seed_tenant: Tenant
 ) -> None:
     c = await _member(
-        db_session, seed_tenant, name="查詢者", phone="0912345678",
-        tier=CustomerTier.SILVER, line=True,
+        db_session,
+        seed_tenant,
+        name="查詢者",
+        phone="0912345678",
+        tier=CustomerTier.SILVER,
+        line=True,
     )
     c.points_balance = Decimal("42")
     await db_session.flush()
@@ -850,8 +870,15 @@ async def test_lookup_exact_match_minimal_fields_and_masked(
 
 @pytest.mark.parametrize(
     "typed",
-    ["0912-345-678", "0912 345 678", " 0912345678 ", "+886912345678", "+886 912 345 678",
-     "886912345678", "+8860912345678"],
+    [
+        "0912-345-678",
+        "0912 345 678",
+        " 0912345678 ",
+        "+886912345678",
+        "+886 912 345 678",
+        "886912345678",
+        "+8860912345678",
+    ],
 )
 async def test_lookup_normalizes_typed_phone(
     client: httpx.AsyncClient, db_session: AsyncSession, seed_tenant: Tenant, typed: str
@@ -913,3 +940,38 @@ async def test_lookup_route_is_registered_before_customer_id_route(
     # The real by-id route still works.
     by_id = await client.get(f"/customers/{c.id}")
     assert by_id.status_code == 200
+
+
+async def test_lookup_requires_staff_login(
+    anon_client: httpx.AsyncClient, db_session: AsyncSession, seed_tenant: Tenant
+) -> None:
+    await _member(db_session, seed_tenant, name="匿名查不到", phone="0922000111")
+    r = await anon_client.get("/customers/lookup", params={"phone": "0922000111"})
+    assert r.status_code == 401
+    assert "0922" not in r.text
+
+
+async def test_lookup_rejects_invalid_pos_token(
+    client: httpx.AsyncClient, db_session: AsyncSession, seed_tenant: Tenant
+) -> None:
+    await _member(db_session, seed_tenant, name="假票", phone="0922000222")
+    r = await client.get(
+        "/customers/lookup",
+        params={"phone": "0922000222"},
+        headers={"Authorization": "Bearer not.a.token"},
+    )
+    assert r.status_code == 401
+
+
+async def test_lookup_accepts_admin_cookie(
+    anon_client: httpx.AsyncClient, db_session: AsyncSession, seed_tenant: Tenant
+) -> None:
+    await _member(db_session, seed_tenant, name="店長查", phone="0922000333")
+    app.dependency_overrides[get_current_tenant_id] = lambda: seed_tenant.id
+    r = await anon_client.get(
+        "/customers/lookup",
+        params={"phone": "0922000333"},
+        headers={"Cookie": f"{COOKIE_NAME}={make_session_token(get_settings())}"},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["display_name"] == "店長查"

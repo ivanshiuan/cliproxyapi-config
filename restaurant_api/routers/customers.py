@@ -3,7 +3,7 @@
 Endpoints
 ---------
 - POST   /customers                          create a new member
-- GET    /customers/lookup?phone=            counter exact-phone lookup (minimal fields)
+- GET    /customers/lookup?phone=            counter exact-phone lookup (minimal fields; staff login required)
 - GET    /customers/{id}                     fetch one
 - GET    /customers                          list / search (counter lookup)
 - PATCH  /customers/{id}                     update display_name / tier / handles
@@ -24,6 +24,7 @@ import uuid
 from fastapi import APIRouter, Query, status
 
 from ..api.deps import DbSession, TenantId
+from ..api.staff_auth import Staff
 from ..models import CustomerTier
 from ..schemas.customers import (
     CustomerCreate,
@@ -63,9 +64,7 @@ async def create_customer(
     session: DbSession,
     tenant_id: TenantId,
 ) -> CustomerResponse:
-    return await customers_service.create_customer(
-        session, payload, tenant_id=tenant_id
-    )
+    return await customers_service.create_customer(session, payload, tenant_id=tenant_id)
 
 
 # NB: MUST stay registered BEFORE ``/{customer_id}`` — otherwise "lookup" is
@@ -73,11 +72,12 @@ async def create_customer(
 @router.get(
     "/lookup",
     response_model=CustomerLookupResponse,
-    summary="櫃台用電話查會員 (完全比對; 只回最少欄位, 電話遮罩; 查無 404)",
+    summary="櫃台用電話查會員 (需收銀登入或店長後台; 完全比對; 只回最少欄位, 電話遮罩; 查無 404)",
 )
 async def lookup_customer(
     session: DbSession,
     tenant_id: TenantId,
+    _staff: Staff,
     phone: str = _Q_PHONE,
 ) -> CustomerLookupResponse:
     return await customers_service.lookup_by_phone(session, phone, tenant_id=tenant_id)
@@ -93,9 +93,7 @@ async def get_customer(
     session: DbSession,
     tenant_id: TenantId,
 ) -> CustomerResponse:
-    return await customers_service.get_customer(
-        session, customer_id, tenant_id=tenant_id
-    )
+    return await customers_service.get_customer(session, customer_id, tenant_id=tenant_id)
 
 
 @router.get(
@@ -147,9 +145,7 @@ async def soft_delete_customer(
     session: DbSession,
     tenant_id: TenantId,
 ) -> CustomerResponse:
-    return await customers_service.soft_delete_customer(
-        session, customer_id, tenant_id=tenant_id
-    )
+    return await customers_service.soft_delete_customer(session, customer_id, tenant_id=tenant_id)
 
 
 @router.get(
@@ -180,9 +176,7 @@ async def redeem_points(
     session: DbSession,
     tenant_id: TenantId,
 ) -> CustomerPointsLedgerResponse:
-    return await customers_service.redeem_points(
-        session, customer_id, payload, tenant_id=tenant_id
-    )
+    return await customers_service.redeem_points(session, customer_id, payload, tenant_id=tenant_id)
 
 
 # ──────────────────────────────────────────────────────────────────────────
@@ -202,9 +196,7 @@ async def stored_value_top_up(
     session: DbSession,
     tenant_id: TenantId,
 ) -> StoredValueBalanceResponse:
-    return await stored_value_service.top_up(
-        session, customer_id, payload, tenant_id=tenant_id
-    )
+    return await stored_value_service.top_up(session, customer_id, payload, tenant_id=tenant_id)
 
 
 @router.post(
@@ -219,9 +211,7 @@ async def stored_value_spend(
     session: DbSession,
     tenant_id: TenantId,
 ) -> StoredValueBalanceResponse:
-    return await stored_value_service.spend(
-        session, customer_id, payload, tenant_id=tenant_id
-    )
+    return await stored_value_service.spend(session, customer_id, payload, tenant_id=tenant_id)
 
 
 @router.get(
@@ -234,9 +224,7 @@ async def stored_value_balance(
     session: DbSession,
     tenant_id: TenantId,
 ) -> StoredValueBalanceResponse:
-    return await stored_value_service.get_balance(
-        session, customer_id, tenant_id=tenant_id
-    )
+    return await stored_value_service.get_balance(session, customer_id, tenant_id=tenant_id)
 
 
 @router.get(
@@ -270,9 +258,7 @@ async def get_referral_code(
     session: DbSession,
     tenant_id: TenantId,
 ) -> ReferralCodeResponse:
-    cid, code = await referral_service.get_or_create_code(
-        session, customer_id, tenant_id=tenant_id
-    )
+    cid, code = await referral_service.get_or_create_code(session, customer_id, tenant_id=tenant_id)
     return ReferralCodeResponse(customer_id=cid, referral_code=code)
 
 
