@@ -15,6 +15,7 @@ from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect, status
 
 from ..api.deps import DbSession, Messenger, TenantId
 from ..api.pos_auth import PosActor, PosPrincipal
+from ..api.staff_auth import STAFF_ONLY, staff_from_websocket
 from ..config import get_settings
 from ..database import get_sessionmaker
 from ..schemas.orders import OrderResponse
@@ -57,7 +58,11 @@ _Q_AFTER = Query(default=0, ge=0)
 # detected on the next send.
 _WS_HEARTBEAT_SECONDS = 25.0
 
-router = APIRouter(prefix="/tables", tags=["tables"])
+router = APIRouter(prefix="/tables", tags=["tables"], dependencies=STAFF_ONLY)
+# The live-floor WebSocket lives on its own router: router-level header/cookie
+# DI can't authenticate a browser WS upgrade (no Authorization header), so the
+# WS endpoint authenticates itself via ``staff_from_websocket``.
+ws_router = APIRouter(prefix="/tables", tags=["tables"])
 
 
 # ── Floor-plan board ─────────────────────────────────────────────────────────
@@ -194,9 +199,7 @@ async def merge_sessions(
     session: DbSession,
     tenant_id: TenantId,
 ) -> OrderResponse:
-    return await pos_order_service.merge_sessions(
-        session, session_id, payload, tenant_id=tenant_id
-    )
+    return await pos_order_service.merge_sessions(session, session_id, payload, tenant_id=tenant_id)
 
 
 @router.post(
@@ -210,9 +213,7 @@ async def transfer_session(
     session: DbSession,
     tenant_id: TenantId,
 ) -> TableSessionResponse:
-    return await table_service.transfer_session(
-        session, session_id, payload, tenant_id=tenant_id
-    )
+    return await table_service.transfer_session(session, session_id, payload, tenant_id=tenant_id)
 
 
 # ── Session ordering + cash checkout (P1.3b / P1.4) ──────────────────────────
@@ -228,9 +229,7 @@ async def get_session_order(
     session: DbSession,
     tenant_id: TenantId,
 ) -> OrderResponse:
-    return await pos_order_service.get_session_order(
-        session, session_id, tenant_id=tenant_id
-    )
+    return await pos_order_service.get_session_order(session, session_id, tenant_id=tenant_id)
 
 
 def _actor_id(principal: PosPrincipal | None) -> uuid.UUID | None:
@@ -287,9 +286,7 @@ async def add_line(
     session: DbSession,
     tenant_id: TenantId,
 ) -> OrderResponse:
-    return await pos_order_service.add_line(
-        session, session_id, payload, tenant_id=tenant_id
-    )
+    return await pos_order_service.add_line(session, session_id, payload, tenant_id=tenant_id)
 
 
 @router.patch(
@@ -303,9 +300,7 @@ async def update_line(
     session: DbSession,
     tenant_id: TenantId,
 ) -> OrderResponse:
-    return await pos_order_service.update_line_qty(
-        session, line_id, payload, tenant_id=tenant_id
-    )
+    return await pos_order_service.update_line_qty(session, line_id, payload, tenant_id=tenant_id)
 
 
 @router.post(
@@ -465,7 +460,7 @@ def _resolve_ws_tenant(websocket: WebSocket) -> uuid.UUID:
     return uuid.UUID(raw)
 
 
-@router.websocket("/ws")
+@ws_router.websocket("/ws")
 async def floor_ws(
     websocket: WebSocket,
     store_id: uuid.UUID,
@@ -474,7 +469,8 @@ async def floor_ws(
     """Live floor stream for one store's tablets.
 
     Protocol:
-      1. Client connects ``/tables/ws?store_id=<uuid>&after=<last_seq>``.
+      1. Client connects ``/tables/ws?store_id=<uuid>&after=<last_seq>&token=<pos>``
+         (or with the admin cookie). Unauthenticated sockets are closed 4401.
       2. Server replays every missed event (``seq > after``) from the durable
          log, then streams new events live.
       3. Each frame carries a monotonic ``seq``; the client stores the highest
@@ -485,6 +481,13 @@ async def floor_ws(
     Heartbeat ``{"type":"ping"}`` frames keep idle sockets alive and surface a
     dead peer on the next send.
     """
+    staff = staff_from_websocket(websocket)
+    if staff is None:
+        await websocket.close(code=4401)
+        return
+    if isinstance(staff, PosPrincipal) and staff.store_id != store_id:
+        await websocket.close(code=4403)
+        return
     await websocket.accept()
     tenant_id = _resolve_ws_tenant(websocket)
     hub = event_hub.get_hub()
@@ -514,4 +517,4 @@ async def floor_ws(
         hub.unsubscribe(store_id, queue)
 
 
-__all__ = ["router"]
+__all__ = ["router", "ws_router"]

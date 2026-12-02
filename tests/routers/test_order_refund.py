@@ -189,13 +189,14 @@ async def _open_drawer(client: httpx.AsyncClient, store: Store, emp: Employee, f
     r = await client.post(
         "/cash-drawer/open",
         json={"store_id": str(store.id), "opened_by": str(emp.id), "opening_float": float_},
+        headers=_admin(),
     )
     assert r.status_code == 200, r.text
     return r.json()["id"]
 
 
 async def _expected(client: httpx.AsyncClient, drawer_id: str) -> dict[str, Any]:
-    r = await client.get(f"/cash-drawer/{drawer_id}/expected")
+    r = await client.get(f"/cash-drawer/{drawer_id}/expected", headers=_admin())
     assert r.status_code == 200, r.text
     return r.json()
 

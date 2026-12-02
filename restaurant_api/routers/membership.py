@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Query
 
-from ..api.auth import Admin
+from ..api.auth import ADMIN_ONLY, Admin
 from ..api.deps import DbSession, Messenger, TenantId
 from ..schemas.membership_stats import MembershipStatsResponse
 from ..schemas.rfm import (
@@ -17,7 +17,7 @@ from ..schemas.rfm import (
 )
 from ..services import membership_stats_service, rfm_service
 
-router = APIRouter(prefix="/membership", tags=["membership"])
+router = APIRouter(prefix="/membership", tags=["membership"], dependencies=ADMIN_ONLY)
 
 # Optional rolling window for the flow metrics (1..365 days). Omit = lifetime.
 _Q_DAYS = Query(default=None, ge=1, le=365)

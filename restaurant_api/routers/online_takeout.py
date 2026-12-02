@@ -13,6 +13,7 @@ import uuid
 from fastapi import APIRouter, Query, status
 
 from ..api.deps import DbSession, Messenger, TenantId
+from ..api.staff_auth import STAFF_ONLY
 from ..schemas.orders import OrderResponse
 from ..schemas.pos_orders import (
     CheckoutResult,
@@ -45,6 +46,7 @@ async def create_online_takeout(
 
 @router.get(
     "/pending",
+    dependencies=STAFF_ONLY,
     response_model=list[OrderResponse],
     summary="外帶待取面板 — 尚未取件的線上外帶單, 依下單時間排序",
 )
@@ -60,6 +62,7 @@ async def list_pending(
 
 @router.post(
     "/{order_id}/collect",
+    dependencies=STAFF_ONLY,
     response_model=CheckoutResult,
     summary="顧客到店取件 — 現金收款並關單",
 )
@@ -77,6 +80,7 @@ async def collect(
 
 @router.post(
     "/{order_id}/call",
+    dependencies=STAFF_ONLY,
     response_model=OrderResponse,
     summary="取餐叫號 — 標記已備好, 出現在公用取餐看板",
 )

@@ -11,6 +11,7 @@ from datetime import date
 
 from fastapi import APIRouter, Query, Response
 
+from ..api.auth import ADMIN_ONLY
 from ..api.deps import DbSession, TenantId
 from ..schemas.reports import ChannelReport, HourlyReport, HqDashboard, SalesReport, TopItem
 from ..services import reports_service
@@ -20,7 +21,7 @@ _Q_DATE_FROM = Query(description="起始營業日 YYYY-MM-DD")
 _Q_DATE_TO = Query(default=None, description="結束營業日 (省略=單日)")
 _Q_LIMIT = Query(default=20, ge=1, le=100)
 
-router = APIRouter(prefix="/reports", tags=["reports"])
+router = APIRouter(prefix="/reports", tags=["reports"], dependencies=ADMIN_ONLY)
 
 
 @router.get("/sales", response_model=SalesReport, summary="日結/區間營收彙總")

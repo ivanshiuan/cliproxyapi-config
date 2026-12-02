@@ -16,6 +16,7 @@ from restaurant_api.api.deps import get_current_tenant_id, get_db
 from restaurant_api.main import app
 from restaurant_api.models import Store, Tenant
 from restaurant_api.services.menu_service import is_item_available_now
+from tests.auth_helpers import grant_staff_login
 
 _TPE = ZoneInfo("Asia/Taipei")
 
@@ -40,6 +41,7 @@ async def client(
         return seed_tenant.id
 
     app.dependency_overrides[get_db] = _override_db
+    grant_staff_login()
     app.dependency_overrides[get_current_tenant_id] = _override_tenant
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:

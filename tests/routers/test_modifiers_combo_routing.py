@@ -16,6 +16,7 @@ from restaurant_api.api.deps import get_current_tenant_id, get_db
 from restaurant_api.api.pos_auth import PosPrincipal, get_pos_principal
 from restaurant_api.main import app
 from restaurant_api.models import Employee, EmployeeRole, Store, Tenant
+from tests.auth_helpers import grant_staff_login
 
 pytestmark = pytest.mark.asyncio
 
@@ -50,6 +51,7 @@ async def client(
         )
 
     app.dependency_overrides[get_db] = _override_db
+    grant_staff_login()
     app.dependency_overrides[get_current_tenant_id] = _override_tenant
     app.dependency_overrides[get_pos_principal] = _override_principal
     transport = httpx.ASGITransport(app=app)

@@ -25,6 +25,7 @@ from restaurant_api.api.deps import get_current_tenant_id, get_db, get_line_mess
 from restaurant_api.integrations.line import StubLineMessenger
 from restaurant_api.main import app
 from restaurant_api.models import Customer, Order, OrderStatus, Store, Tenant
+from tests.auth_helpers import grant_staff_login
 
 pytestmark = pytest.mark.asyncio
 
@@ -44,6 +45,7 @@ async def client(
         yield db_session
 
     app.dependency_overrides[get_db] = _override_db
+    grant_staff_login()
     app.dependency_overrides[get_current_tenant_id] = lambda: seed_tenant.id
     app.dependency_overrides[get_line_messenger] = lambda: stub_messenger
     transport = httpx.ASGITransport(app=app)
@@ -211,6 +213,7 @@ async def test_http_segments_and_broadcast(
     assert segs["at_risk"] >= 1
 
     # broadcast pushes real LINE messages as the shop → no login, no send
+    app.dependency_overrides.pop(require_admin, None)
     sent_before = len(stub_messenger.sent_messages)
     r = await client.post(
         "/membership/segments/at_risk/broadcast",

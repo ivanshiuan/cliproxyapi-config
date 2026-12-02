@@ -14,11 +14,12 @@ from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
+from ..api.auth import ADMIN_ONLY
 from ..api.deps import DbSession, TenantId
 from ..api.errors import NotFoundError
 from ..models import Employee, EmployeeRole
 
-router = APIRouter(prefix="/employees", tags=["employees"])
+router = APIRouter(prefix="/employees", tags=["employees"], dependencies=ADMIN_ONLY)
 
 
 class EmployeeCreate(BaseModel):

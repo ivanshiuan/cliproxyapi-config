@@ -113,6 +113,9 @@ def require_admin(
 
 Admin = Annotated[AdminPrincipal, Depends(require_admin)]
 
+# Router-level gate: ``APIRouter(dependencies=ADMIN_ONLY)``.
+ADMIN_ONLY = [Depends(require_admin)]
+
 router = APIRouter(prefix="/admin", tags=["admin-auth"])
 
 
@@ -154,6 +157,7 @@ def session(_: Admin) -> dict[str, bool]:
 
 
 __all__ = [
+    "ADMIN_ONLY",
     "COOKIE_NAME",
     "Admin",
     "AdminPrincipal",

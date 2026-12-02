@@ -225,6 +225,7 @@ async function api(path, opts) {
   const headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
   if (posToken) headers["Authorization"] = "Bearer " + posToken;
   const res = await fetch(API + path, { ...opts, headers });
+  if (res.status === 401 && !path.startsWith("/pos-auth/")) onAuthExpired();
   if (!res.ok) {
     let detail = res.statusText;
     try { const j = await res.json(); detail = j.error?.message || detail; } catch {}
@@ -232,6 +233,17 @@ async function api(path, opts) {
   }
   return res.status === 204 ? null : res.json();
 }
+
+// Every staff endpoint needs a login now. A 401 means no/expired token:
+// drop it and show the login sheet once (not once per failing request).
+function onAuthExpired() {
+  if (posToken) { posToken = null; localStorage.removeItem("pos_token"); }
+  posMe = null; renderWhoami();
+  try { if (ws) { ws.onclose = null; ws.close(); } } catch (e) { /* ignore */ }
+  if (!$("authModal").classList.contains("show")) showLogin();
+}
+// After a successful login: pull the board and go live with the new token.
+function afterLogin() { refresh(); connectWS(); }
 
 // ─── auth: login / identity / permission (P1 認證/權限) ───
 function hasPerm(p) { return !!(posMe && posMe.permissions.includes(p)); }
@@ -287,6 +299,7 @@ async function refreshMe() {
 
 function logout() {
   posToken = null; posMe = null; localStorage.removeItem("pos_token");
+  try { if (ws) { ws.onclose = null; ws.close(); } } catch (e) { /* ignore */ }
   renderWhoami(); showLogin();
 }
 
@@ -321,6 +334,7 @@ async function showLogin() {
       });
       posToken = res.token; localStorage.setItem("pos_token", posToken);
       await refreshMe(); hide("authModal"); toast(`歡迎，${res.full_name}`);
+      afterLogin();
     } catch (e) { toast("登入失敗：" + e.message, true); }
   }));
   acts.append(mkBtn("稍後", "ghost", () => hide("authModal")));
@@ -1352,10 +1366,11 @@ function setLive(state) {
 function wsUrl() {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
   return `${proto}//${location.host}/tables/ws`
-    + `?store_id=${encodeURIComponent(storeId)}&after=${lastSeq}`;
+    + `?store_id=${encodeURIComponent(storeId)}&after=${lastSeq}`
+    + (posToken ? `&token=${encodeURIComponent(posToken)}` : "");
 }
 function connectWS() {
-  if (!storeId) return;
+  if (!storeId || !posToken) return;  // the floor stream needs a login
   clearTimeout(reconnectTimer);
   try { if (ws) { ws.onclose = null; ws.close(); } } catch (e) { /* ignore */ }
   try { ws = new WebSocket(wsUrl()); } catch (e) { setLive("polling"); scheduleReconnect(); return; }
@@ -1459,17 +1474,17 @@ async function shiftClosePrompt(drawer) {
 }
 $("shiftBtn").onclick = showShift;
 
-// Boot: render once, go live, restore/prompt login. Viewing the board doesn't
-// require login; sensitive ops (退菜/折扣) do, and prompt for a manager PIN
-// override when the current user lacks the permission.
+// Boot: restore the saved login, then render + go live. Every staff endpoint
+// requires a login, so without one we go straight to the login sheet; sensitive
+// ops (退菜/折扣) additionally check permissions / manager PIN override.
 loadStores().then(async () => {
-  refresh(); connectWS();
   await refreshMe();
-  if (!posMe && storeId) showLogin();
+  if (posMe) afterLogin();
+  else if (storeId) showLogin();
 });
 setInterval(() => {
   const live = ws && ws.readyState === WebSocket.OPEN;
-  if (storeId && !live && !document.querySelector(".overlay.show")) refresh();
+  if (storeId && posMe && !live && !document.querySelector(".overlay.show")) refresh();
 }, 5000);
 </script>
 </body>
