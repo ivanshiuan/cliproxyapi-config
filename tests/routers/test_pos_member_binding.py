@@ -266,7 +266,7 @@ async def test_bind_unbind_swap_and_bill_shows_masked_member(
     assert bound[0].after is not None
 
 
-async def test_bind_without_pos_principal_audits_actor_none(
+async def test_bind_requires_login_401(
     client: httpx.AsyncClient,
     db_session: AsyncSession,
     seed_tenant: Tenant,
@@ -279,9 +279,8 @@ async def test_bind_without_pos_principal_audits_actor_none(
         json={"customer_id": str(a.id)},
         headers={"Authorization": "Bearer not-a-token"},
     )
-    assert r.status_code == 200, r.text
-    rows = await _audits(db_session, seed_tenant, "pos.order.customer_bound")
-    assert len(rows) == 1 and rows[0].actor_id is None
+    assert r.status_code == 401, r.text
+    assert await _audits(db_session, seed_tenant, "pos.order.customer_bound") == []
 
 
 async def test_bind_rejects_closed_checkout_and_swap_after_checkout(

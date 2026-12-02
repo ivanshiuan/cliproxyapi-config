@@ -22,6 +22,7 @@ from restaurant_api.api.deps import get_current_tenant_id, get_db
 from restaurant_api.main import app
 from restaurant_api.models import Employee, EmployeeRole, Store, Tenant
 from restaurant_api.services.pin_security import hash_pin
+from tests.auth_helpers import grant_staff_login
 
 pytestmark = pytest.mark.asyncio
 
@@ -38,6 +39,7 @@ async def client(
         return seed_tenant.id
 
     app.dependency_overrides[get_db] = _override_db
+    grant_staff_login()
     app.dependency_overrides[get_current_tenant_id] = _override_tenant
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -243,6 +245,7 @@ async def test_set_pin_requires_admin(
     client: httpx.AsyncClient, db_session: AsyncSession, seed_tenant: Tenant, seed_store: Store
 ) -> None:
     emp = await _make_emp(db_session, seed_tenant, seed_store, role=EmployeeRole.STAFF, name="新人", pin=None)
+    app.dependency_overrides.pop(require_admin, None)
     r = await client.post("/pos-auth/set-pin", json={"employee_id": str(emp.id), "pin": "5555"})
     assert r.status_code == 401  # no admin session
 

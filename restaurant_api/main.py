@@ -104,6 +104,7 @@ def _mount_router(module, prefix_hint: str) -> None:
 _mount_router(orders_router, "/orders")
 _mount_router(menu_router, "/menu")
 _mount_router(tables_router, "/tables")
+app.include_router(tables_router.ws_router)
 _mount_router(reports_router, "/reports")
 _mount_router(pos_auth_router, "/pos-auth")
 _mount_router(cash_drawer_router, "/cash-drawer")

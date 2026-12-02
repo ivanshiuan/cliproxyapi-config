@@ -47,6 +47,16 @@
            background: #000; color: #fff; padding: 10px 18px; border-radius: 999px;
            font-size: 14px; opacity: 0; transition: opacity .25s; z-index: 20; }
   .toast.show { opacity: .95; }
+  .login { position: fixed; inset: 0; background: rgba(0,0,0,.75); display: none;
+    align-items: center; justify-content: center; z-index: 50; padding: 16px; }
+  .login.show { display: flex; }
+  .login .box { background: #1f2937; border-radius: 14px; padding: 20px; width: 100%; max-width: 360px; }
+  .login h2 { margin: 0 0 6px; font-size: 20px; }
+  .login p { margin: 0 0 14px; color: #9ca3af; font-size: 14px; }
+  .login select, .login input { width: 100%; box-sizing: border-box; font-size: 18px; padding: 10px;
+    margin-bottom: 10px; border-radius: 8px; border: 1px solid #374151; background: #111827; color: #f9fafb; }
+  .login button { width: 100%; font-size: 18px; padding: 12px; border: 0; border-radius: 8px;
+    background: #22c55e; color: #052e16; font-weight: 700; }
 </style>
 </head>
 <body>
@@ -64,6 +74,12 @@
 </main>
 
 <div class="toast" id="toast"></div>
+<div class="login" id="login"><div class="box">
+  <h2>廚房登入</h2><p>選擇員工並輸入 PIN（和收銀同一組）。</p>
+  <select id="loginEmp"></select>
+  <input id="loginPin" type="password" inputmode="numeric" maxlength="6" placeholder="PIN" />
+  <button id="loginBtn">登入</button>
+</div></div>
 
 <script>
 // KDS board: three-lane flow 待製作 → 製作中 → 可出餐 → (出餐完成離板).
@@ -78,14 +94,43 @@ function toast(msg) { const t = $("toast"); t.textContent = msg;
 function escapeHtml(s) { return String(s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 
+// Same login as the POS (shared per-device in localStorage).
+let posToken = localStorage.getItem("pos_token") || null;
+
 async function api(path, opts) {
-  const res = await fetch(API + path, { headers: { "Content-Type": "application/json" }, ...opts });
+  const headers = { "Content-Type": "application/json" };
+  if (posToken) headers["Authorization"] = "Bearer " + posToken;
+  const res = await fetch(API + path, { ...opts, headers });
+  if (res.status === 401 && !path.startsWith("/pos-auth/")) { needLogin(); throw new Error("請先登入"); }
   if (!res.ok) {
     let d = res.statusText;
     try { const j = await res.json(); d = j.error?.message || d; } catch (e) { /* ignore */ }
     throw new Error(d);
   }
   return res.json();
+}
+
+function needLogin() {
+  posToken = null; localStorage.removeItem("pos_token");
+  try { if (ws) { ws.onclose = null; ws.close(); } } catch (e) { /* ignore */ }
+  if ($("login").classList.contains("show")) return;
+  $("login").classList.add("show");
+  api(`/pos-auth/employees?store_id=${encodeURIComponent(storeId)}`).then((emps) => {
+    const withPin = emps.filter((e) => e.has_pin);
+    $("loginEmp").innerHTML = withPin.length
+      ? withPin.map((e) => `<option value="${e.id}">${escapeHtml(e.full_name)}</option>`).join("")
+      : `<option value="">（尚無員工設定 PIN — 請店長後台設定）</option>`;
+  }).catch(() => {});
+}
+async function doLogin() {
+  const employee_id = $("loginEmp").value, pin = $("loginPin").value;
+  if (!employee_id || !pin) return toast("請選員工並輸入 PIN");
+  try {
+    const res = await api("/pos-auth/login", { method: "POST", body: JSON.stringify({ employee_id, pin }) });
+    posToken = res.token; localStorage.setItem("pos_token", posToken);
+    $("login").classList.remove("show"); $("loginPin").value = "";
+    toast(`歡迎，${res.full_name}`); refresh(); connectWS();
+  } catch (e) { toast("登入失敗：" + e.message); }
 }
 
 function ageMin(iso) { return iso ? Math.floor((Date.now() - new Date(iso).getTime()) / 60000) : 0; }
@@ -132,11 +177,11 @@ function setLive(on) { const d = $("liveDot");
   d.style.color = on ? "#22c55e" : "#f59e0b";
   d.title = on ? "即時連線中" : "即時中斷 · 輪詢中"; }
 function connectWS() {
-  if (!storeId) return;
+  if (!storeId || !posToken) return;
   clearTimeout(reconnectTimer);
   try { if (ws) { ws.onclose = null; ws.close(); } } catch (e) { /* ignore */ }
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  try { ws = new WebSocket(`${proto}//${location.host}/tables/ws?store_id=${encodeURIComponent(storeId)}&after=${lastSeq}`); }
+  try { ws = new WebSocket(`${proto}//${location.host}/tables/ws?store_id=${encodeURIComponent(storeId)}&after=${lastSeq}&token=${encodeURIComponent(posToken)}`); }
   catch (e) { setLive(false); scheduleReconnect(); return; }
   ws.onopen = () => { wsBackoff = 1000; setLive(true); };
   ws.onmessage = (m) => {
@@ -158,10 +203,12 @@ function scheduleReconnect() {
   wsBackoff = Math.min(wsBackoff * 2, 15000);
 }
 
-refresh(); connectWS();
+$("loginBtn").onclick = doLogin;
+$("loginPin").onkeydown = (ev) => { if (ev.key === "Enter") doLogin(); };
+if (storeId && !posToken) needLogin(); else { refresh(); connectWS(); }
 setInterval(() => { const live = ws && ws.readyState === WebSocket.OPEN;
-  if (storeId && !live) refresh(); }, 5000);
-setInterval(refresh, 60000); // refresh ages every minute even when idle
+  if (storeId && posToken && !live) refresh(); }, 5000);
+setInterval(() => { if (posToken) refresh(); }, 60000); // refresh ages every minute even when idle
 </script>
 </body>
 </html>

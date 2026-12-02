@@ -67,6 +67,7 @@ function money(n) { return "$" + Number(n).toLocaleString("en-US", { maximumFrac
 
 async function api(path) {
   const res = await fetch(API + path);
+  if (res.status === 401) throw new Error("請先登入店長後台 → /admin-ui/ （登入後回到這頁重新整理）");
   if (!res.ok) {
     let detail = res.statusText;
     try { const j = await res.json(); detail = j.error?.message || detail; } catch (e) { /* ignore */ }

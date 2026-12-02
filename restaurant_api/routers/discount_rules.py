@@ -12,6 +12,7 @@ import uuid
 from fastapi import APIRouter, Query, status
 
 from ..api.deps import DbSession, TenantId
+from ..api.staff_auth import STAFF_ONLY
 from ..schemas.discount_rules import (
     DiscountRuleCreate,
     DiscountRuleResponse,
@@ -22,7 +23,7 @@ from ..services import discount_rule_service
 _Q_STORE_ID = Query(default=None)
 _Q_INCLUDE_INACTIVE = Query(default=False)
 
-router = APIRouter(prefix="/discount-rules", tags=["discount-rules"])
+router = APIRouter(prefix="/discount-rules", tags=["discount-rules"], dependencies=STAFF_ONLY)
 
 
 @router.post(

@@ -39,6 +39,7 @@ from restaurant_api.config import get_settings
 from restaurant_api.main import app
 from restaurant_api.models import Ingredient, StockMovement, Tenant
 from restaurant_api.routers import stock as stock_router_module
+from tests.auth_helpers import grant_staff_login
 
 # Ensure the router is mounted exactly once for the whole test session.
 if not any(getattr(r, "path", "").startswith("/stock") for r in app.routes):
@@ -77,6 +78,7 @@ async def client(
         return seed_tenant.id
 
     app.dependency_overrides[get_db] = _override_db
+    grant_staff_login()
     app.dependency_overrides[get_current_tenant_id] = _override_tenant
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://testserver") as ac:

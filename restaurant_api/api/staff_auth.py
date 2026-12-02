@@ -18,7 +18,7 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import Cookie, Depends, Header
+from fastapi import Cookie, Depends, Header, WebSocket
 
 from ..config import get_settings
 from .auth import COOKIE_NAME, AdminPrincipal, verify_session_token
@@ -50,6 +50,44 @@ def require_staff(
 Staff = Annotated[StaffPrincipal, Depends(require_staff)]
 
 
+def optional_staff(
+    admin_session: Annotated[str | None, Cookie(alias=COOKIE_NAME)] = None,
+    authorization: Annotated[str | None, Header()] = None,
+) -> StaffPrincipal | None:
+    """Like :func:`require_staff` but returns ``None`` instead of 401.
+
+    For endpoints shared by guests and staff where the handler narrows what a
+    guest may do (e.g. a guest may only abandon their own queue entry).
+    """
+    try:
+        return require_staff(admin_session, authorization)
+    except AuthenticationError:
+        return None
+
+
+MaybeStaff = Annotated[StaffPrincipal | None, Depends(optional_staff)]
+
+# Router-level gate: ``APIRouter(dependencies=STAFF_ONLY)``.
+STAFF_ONLY = [Depends(require_staff)]
+
+
+def staff_from_websocket(websocket: WebSocket) -> StaffPrincipal | None:
+    """Auth for WebSocket upgrades (browsers can't set ``Authorization`` on WS).
+
+    Accepts the admin cookie (sent automatically, same-origin) or a POS token
+    in the ``token`` query param. Returns ``None`` when neither is valid; the
+    endpoint then closes the socket with 4401 (policy: no live data unauth'd).
+    """
+    settings = get_settings()
+    cookie = websocket.cookies.get(COOKIE_NAME)
+    if cookie and verify_session_token(cookie, settings):
+        return AdminPrincipal()
+    token = websocket.query_params.get("token")
+    if token:
+        return verify_pos_token(token, settings)
+    return None
+
+
 def require_store_access(staff: StaffPrincipal, store_id: uuid.UUID) -> None:
     """POS staff may only act on their own store (403); admin is unrestricted.
 
@@ -62,8 +100,12 @@ def require_store_access(staff: StaffPrincipal, store_id: uuid.UUID) -> None:
 
 
 __all__ = [
+    "STAFF_ONLY",
+    "MaybeStaff",
     "Staff",
     "StaffPrincipal",
+    "optional_staff",
     "require_staff",
     "require_store_access",
+    "staff_from_websocket",
 ]

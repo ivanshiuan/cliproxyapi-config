@@ -10,6 +10,7 @@ import uuid
 
 from fastapi import APIRouter, Query, status
 
+from ..api.auth import ADMIN_ONLY
 from ..api.deps import DbSession, TenantId
 from ..models import UgcStatus
 from ..schemas.ugc import UgcReviewRequest, UgcSubmissionResponse, UgcSubmitRequest
@@ -37,6 +38,7 @@ async def submit_ugc(
 
 @router.get(
     "/submissions",
+    dependencies=ADMIN_ONLY,
     response_model=list[UgcSubmissionResponse],
     summary="UGC 佇列 (可依 status 篩選; newest first)",
 )
@@ -53,6 +55,7 @@ async def list_ugc(
 
 @router.post(
     "/submissions/{submission_id}/approve",
+    dependencies=ADMIN_ONLY,
     response_model=UgcSubmissionResponse,
     summary="店員審核通過 (發點 + LINE 道謝; 已審回 409)",
 )
@@ -62,13 +65,12 @@ async def approve_ugc(
     session: DbSession,
     tenant_id: TenantId,
 ) -> UgcSubmissionResponse:
-    return await ugc_service.approve(
-        session, submission_id, payload, tenant_id=tenant_id
-    )
+    return await ugc_service.approve(session, submission_id, payload, tenant_id=tenant_id)
 
 
 @router.post(
     "/submissions/{submission_id}/reject",
+    dependencies=ADMIN_ONLY,
     response_model=UgcSubmissionResponse,
     summary="店員審核拒絕 (不發點; 已審回 409)",
 )
@@ -78,9 +80,7 @@ async def reject_ugc(
     session: DbSession,
     tenant_id: TenantId,
 ) -> UgcSubmissionResponse:
-    return await ugc_service.reject(
-        session, submission_id, payload, tenant_id=tenant_id
-    )
+    return await ugc_service.reject(session, submission_id, payload, tenant_id=tenant_id)
 
 
 __all__ = ["router"]

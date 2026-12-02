@@ -10,6 +10,7 @@ import uuid
 
 from fastapi import APIRouter, Query, status
 
+from ..api.auth import ADMIN_ONLY
 from ..api.deps import DbSession, TenantId
 from ..schemas.menu import (
     ComboComponentCreate,
@@ -34,7 +35,9 @@ _Q_AVAILABLE_ONLY = Query(default=False)
 _Q_AVAILABLE_NOW = Query(default=False, description="時段菜單: 只列現在時段供應的品項")
 _Q_LANG = Query(default=None, description="多語系菜單: 回傳這個語言的翻譯 (缺翻譯時退回中文)")
 _Q_LIMIT = Query(default=500, ge=1, le=1000)
-_Q_CART_ITEM_IDS = Query(default=None, description="購物車已加品項 id — 可重複帶 (?cart_item_ids=a&cart_item_ids=b)")
+_Q_CART_ITEM_IDS = Query(
+    default=None, description="購物車已加品項 id — 可重複帶 (?cart_item_ids=a&cart_item_ids=b)"
+)
 _Q_REC_LIMIT = Query(default=5, ge=1, le=20)
 
 router = APIRouter(prefix="/menu", tags=["menu"])
@@ -45,6 +48,7 @@ router = APIRouter(prefix="/menu", tags=["menu"])
 
 @router.post(
     "/categories",
+    dependencies=ADMIN_ONLY,
     response_model=MenuCategoryResponse,
     status_code=status.HTTP_201_CREATED,
     summary="建立菜單分類",
@@ -75,6 +79,7 @@ async def list_categories(
 
 @router.patch(
     "/categories/{category_id}",
+    dependencies=ADMIN_ONLY,
     response_model=MenuCategoryResponse,
     summary="更新菜單分類",
 )
@@ -84,13 +89,12 @@ async def update_category(
     session: DbSession,
     tenant_id: TenantId,
 ) -> MenuCategoryResponse:
-    return await menu_service.update_category(
-        session, category_id, payload, tenant_id=tenant_id
-    )
+    return await menu_service.update_category(session, category_id, payload, tenant_id=tenant_id)
 
 
 @router.delete(
     "/categories/{category_id}",
+    dependencies=ADMIN_ONLY,
     status_code=status.HTTP_204_NO_CONTENT,
     summary="刪除菜單分類 (軟刪)",
 )
@@ -107,6 +111,7 @@ async def delete_category(
 
 @router.post(
     "/items",
+    dependencies=ADMIN_ONLY,
     response_model=MenuItemResponse,
     status_code=status.HTTP_201_CREATED,
     summary="建立菜單品項",
@@ -162,6 +167,7 @@ async def get_item(
 
 @router.patch(
     "/items/{item_id}",
+    dependencies=ADMIN_ONLY,
     response_model=MenuItemResponse,
     summary="更新菜單品項",
 )
@@ -176,6 +182,7 @@ async def update_item(
 
 @router.delete(
     "/items/{item_id}",
+    dependencies=ADMIN_ONLY,
     status_code=status.HTTP_204_NO_CONTENT,
     summary="刪除菜單品項 (軟刪)",
 )
@@ -189,6 +196,7 @@ async def delete_item(
 
 @router.put(
     "/items/{item_id}/translations",
+    dependencies=ADMIN_ONLY,
     response_model=MenuItemResponse,
     summary="多語系菜單 — 設定/覆寫單一語言的翻譯",
 )
@@ -223,6 +231,7 @@ async def get_recommendations(
 
 @router.post(
     "/items/{item_id}/modifier-groups",
+    dependencies=ADMIN_ONLY,
     response_model=ModifierGroupResponse,
     status_code=status.HTTP_201_CREATED,
     summary="建立品項的口味選項組/加價購",
@@ -251,6 +260,7 @@ async def list_modifier_groups(
 
 @router.delete(
     "/modifier-groups/{group_id}",
+    dependencies=ADMIN_ONLY,
     status_code=status.HTTP_204_NO_CONTENT,
     summary="刪除口味選項組 (軟刪)",
 )
@@ -267,6 +277,7 @@ async def delete_modifier_group(
 
 @router.post(
     "/items/{item_id}/combo-components",
+    dependencies=ADMIN_ONLY,
     response_model=ComboComponentResponse,
     status_code=status.HTTP_201_CREATED,
     summary="把品項加進套餐的組成清單",
@@ -295,6 +306,7 @@ async def list_combo_components(
 
 @router.delete(
     "/combo-components/{component_id}",
+    dependencies=ADMIN_ONLY,
     status_code=status.HTTP_204_NO_CONTENT,
     summary="從套餐移除組成品項",
 )

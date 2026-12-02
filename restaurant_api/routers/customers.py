@@ -24,7 +24,7 @@ import uuid
 from fastapi import APIRouter, Query, status
 
 from ..api.deps import DbSession, TenantId
-from ..api.staff_auth import Staff
+from ..api.staff_auth import STAFF_ONLY, Staff
 from ..models import CustomerTier
 from ..schemas.customers import (
     CustomerCreate,
@@ -50,7 +50,7 @@ _Q_INCLUDE_DELETED = Query(default=False)
 _Q_LIMIT = Query(default=200, ge=1, le=500)
 _Q_PHONE = Query(min_length=1, max_length=32)
 
-router = APIRouter(prefix="/customers", tags=["customers"])
+router = APIRouter(prefix="/customers", tags=["customers"], dependencies=STAFF_ONLY)
 
 
 @router.post(

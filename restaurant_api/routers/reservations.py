@@ -19,6 +19,8 @@ from datetime import datetime
 from fastapi import APIRouter, Query, status
 
 from ..api.deps import DbSession, Messenger, TenantId
+from ..api.errors import AuthenticationError
+from ..api.staff_auth import STAFF_ONLY, MaybeStaff
 from ..models import QueueStatus, ReservationStatus
 from ..schemas.orders import OrderResponse
 from ..schemas.reservations import (
@@ -63,13 +65,12 @@ async def create_reservation(
     session: DbSession,
     tenant_id: TenantId,
 ) -> ReservationResponse:
-    return await reservation_service.create_reservation(
-        session, payload, tenant_id=tenant_id
-    )
+    return await reservation_service.create_reservation(session, payload, tenant_id=tenant_id)
 
 
 @reservations_router.get(
     "/{reservation_id}",
+    dependencies=STAFF_ONLY,
     response_model=ReservationResponse,
     summary="查詢單筆訂位",
 )
@@ -78,13 +79,12 @@ async def get_reservation(
     session: DbSession,
     tenant_id: TenantId,
 ) -> ReservationResponse:
-    return await reservation_service.get_reservation(
-        session, reservation_id, tenant_id=tenant_id
-    )
+    return await reservation_service.get_reservation(session, reservation_id, tenant_id=tenant_id)
 
 
 @reservations_router.get(
     "",
+    dependencies=STAFF_ONLY,
     response_model=list[ReservationResponse],
     summary="列出訂位 (依 store / status / 時間區間過濾)",
 )
@@ -110,6 +110,7 @@ async def list_reservations(
 
 @reservations_router.patch(
     "/{reservation_id}/status",
+    dependencies=STAFF_ONLY,
     response_model=ReservationResponse,
     summary="更新訂位狀態 (confirm/seat/complete/no_show/cancel)",
 )
@@ -143,13 +144,12 @@ async def join_queue(
     session: DbSession,
     tenant_id: TenantId,
 ) -> QueueEntryResponse:
-    return await reservation_service.join_queue(
-        session, payload, tenant_id=tenant_id
-    )
+    return await reservation_service.join_queue(session, payload, tenant_id=tenant_id)
 
 
 @queue_router.get(
     "",
+    dependencies=STAFF_ONLY,
     response_model=list[QueueEntryResponse],
     summary="列出候位 (依 store / status 過濾)",
 )
@@ -179,15 +179,13 @@ async def queue_board(
     tenant_id: TenantId,
     store_id: uuid.UUID = _Q_STORE_ID_REQ,
 ) -> QueueBoardResponse:
-    return await reservation_service.queue_board(
-        session, tenant_id=tenant_id, store_id=store_id
-    )
+    return await reservation_service.queue_board(session, tenant_id=tenant_id, store_id=store_id)
 
 
 @queue_router.patch(
     "/{queue_id}/status",
     response_model=QueueEntryResponse,
-    summary="更新候位狀態 (call/seat/abandon)",
+    summary="更新候位狀態 (call/seat/abandon; 未登入只能自行取消 abandon)",
 )
 async def patch_queue_status(
     queue_id: uuid.UUID,
@@ -195,7 +193,12 @@ async def patch_queue_status(
     session: DbSession,
     tenant_id: TenantId,
     messenger: Messenger,
+    staff: MaybeStaff,
 ) -> QueueEntryResponse:
+    # Guests (the /waitlist page) may only cancel their own entry; calling or
+    # seating a party is a host action and needs a staff login.
+    if staff is None and payload.status != QueueStatus.ABANDONED:
+        raise AuthenticationError("需要登入才能叫號或帶位")
     return await reservation_service.patch_queue_status(
         session, queue_id, payload, tenant_id=tenant_id, messenger=messenger
     )
@@ -203,6 +206,7 @@ async def patch_queue_status(
 
 @queue_router.post(
     "/{queue_id}/lines",
+    dependencies=STAFF_ONLY,
     response_model=OrderResponse,
     status_code=status.HTTP_201_CREATED,
     summary="候位先點餐 — 等待時先加點, 帶位時自動帶上桌",
@@ -220,6 +224,7 @@ async def add_preorder_line(
 
 @queue_router.post(
     "/{queue_id}/seat",
+    dependencies=STAFF_ONLY,
     response_model=QueueSeatResult,
     summary="帶位入座 — 開桌 + 帶上候位先點的餐 + 標記已入座 (一次完成)",
 )

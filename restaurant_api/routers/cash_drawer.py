@@ -12,6 +12,7 @@ import uuid
 from fastapi import APIRouter, Query
 
 from ..api.deps import DbSession, TenantId
+from ..api.staff_auth import STAFF_ONLY
 from ..schemas.cash_drawer import (
     CashDrawerSessionResponse,
     DrawerCloseRequest,
@@ -24,7 +25,7 @@ from ..services import cash_drawer_service
 _Q_STORE_ID_REQ = Query()
 _Q_REGISTER_NO = Query(default=None)
 
-router = APIRouter(prefix="/cash-drawer", tags=["cash-drawer"])
+router = APIRouter(prefix="/cash-drawer", tags=["cash-drawer"], dependencies=STAFF_ONLY)
 
 
 @router.get(
@@ -66,9 +67,7 @@ async def preview_close(
     session: DbSession,
     tenant_id: TenantId,
 ) -> DrawerExpectedBreakdown:
-    return await cash_drawer_service.preview_close(
-        session, drawer_session_id, tenant_id=tenant_id
-    )
+    return await cash_drawer_service.preview_close(session, drawer_session_id, tenant_id=tenant_id)
 
 
 @router.post(

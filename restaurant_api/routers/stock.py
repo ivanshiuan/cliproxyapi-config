@@ -23,6 +23,7 @@ from typing import Annotated
 from fastapi import APIRouter, Query, Response, status
 
 from ..api.deps import DbSession, TenantId
+from ..api.staff_auth import STAFF_ONLY
 from ..models import MovementType
 from ..schemas.stock import (
     AdjustmentCreateRequest,
@@ -33,7 +34,7 @@ from ..schemas.stock import (
 )
 from ..services import stock_service
 
-router = APIRouter(prefix="/stock", tags=["stock"])
+router = APIRouter(prefix="/stock", tags=["stock"], dependencies=STAFF_ONLY)
 
 
 # Annotated query-param aliases — keeps signatures short and dodges Ruff B008
