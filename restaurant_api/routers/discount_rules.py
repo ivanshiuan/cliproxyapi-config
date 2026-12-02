@@ -12,7 +12,7 @@ import uuid
 from fastapi import APIRouter, Query, status
 
 from ..api.deps import DbSession, TenantId
-from ..api.staff_auth import STAFF_ONLY
+from ..api.staff_auth import MANAGER_ONLY, STAFF_ONLY
 from ..schemas.discount_rules import (
     DiscountRuleCreate,
     DiscountRuleResponse,
@@ -28,6 +28,7 @@ router = APIRouter(prefix="/discount-rules", tags=["discount-rules"], dependenci
 
 @router.post(
     "",
+    dependencies=MANAGER_ONLY,
     response_model=DiscountRuleResponse,
     status_code=status.HTTP_201_CREATED,
     summary="建立自動折扣規則 (滿額/時段)",
@@ -58,6 +59,7 @@ async def list_rules(
 
 @router.patch(
     "/{rule_id}",
+    dependencies=MANAGER_ONLY,
     response_model=DiscountRuleResponse,
     summary="啟用/停用自動折扣規則",
 )
@@ -72,6 +74,7 @@ async def update_rule(
 
 @router.delete(
     "/{rule_id}",
+    dependencies=MANAGER_ONLY,
     status_code=status.HTTP_204_NO_CONTENT,
     summary="刪除自動折扣規則 (軟刪)",
 )

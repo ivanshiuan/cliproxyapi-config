@@ -148,12 +148,18 @@ async def test_guest_may_abandon_own_queue_entry_but_not_call(
 # ── POS staff may only clock themselves ─────────────────────────────────────
 
 
-async def _employee(db: AsyncSession, tenant: Tenant, store: Store, name: str) -> Employee:
+async def _employee(
+    db: AsyncSession,
+    tenant: Tenant,
+    store: Store,
+    name: str,
+    role: EmployeeRole = EmployeeRole.STAFF,
+) -> Employee:
     emp = Employee(
         tenant_id=tenant.id,
         store_id=store.id,
         full_name=name,
-        role=EmployeeRole.STAFF,
+        role=role,
         hourly_wage=Decimal("190"),
         hired_on=date(2026, 1, 1),
     )
@@ -187,6 +193,105 @@ async def test_pos_staff_cannot_clock_in_someone_else(
         headers=_bearer(me),
     )
     assert ok.status_code == 201, ok.text
+
+
+# ── 店長以上: money / record-erasing back-office actions ────────────────────
+
+MANAGER_ACTIONS = [
+    ("POST", "/customers/{id}/stored-value/top-up", {"amount": "500"}),
+    ("PATCH", "/customers/{id}", {"display_name": "改名"}),
+    ("DELETE", "/customers/{id}", None),
+    ("POST", "/discount-rules", {}),
+    ("PATCH", "/discount-rules/{id}", {}),
+    ("DELETE", "/discount-rules/{id}", None),
+    ("POST", "/stock/adjustments", {}),
+]
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"), MANAGER_ACTIONS, ids=[f"{m} {p}" for m, p, _ in MANAGER_ACTIONS]
+)
+async def test_cashier_cannot_do_manager_actions(
+    anon_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    seed_tenant: Tenant,
+    seed_store: Store,
+    method: str,
+    path: str,
+    body: dict[str, str] | None,
+) -> None:
+    cashier = await _employee(db_session, seed_tenant, seed_store, "工讀生", EmployeeRole.PARTTIME)
+    r = await anon_client.request(
+        method, path.replace("{id}", str(uuid.uuid4())), json=body, headers=_bearer(cashier)
+    )
+    assert r.status_code == 403, r.text
+    assert "店長" in r.text
+
+
+async def test_manager_token_passes_the_manager_gate(
+    anon_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    seed_tenant: Tenant,
+    seed_store: Store,
+) -> None:
+    from restaurant_api.api.deps import get_current_tenant_id
+
+    app.dependency_overrides[get_current_tenant_id] = lambda: seed_tenant.id
+    mgr = await _employee(db_session, seed_tenant, seed_store, "店長", EmployeeRole.MANAGER)
+    r = await anon_client.post(
+        f"/customers/{uuid.uuid4()}/stored-value/top-up",
+        json={"amount": "500"},
+        headers=_bearer(mgr),
+    )
+    assert r.status_code == 404, r.text  # past the gate; unknown member
+
+
+# ── POS staff are bound to their own store ──────────────────────────────────
+
+
+async def test_pos_staff_cannot_reach_another_store(
+    anon_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    seed_tenant: Tenant,
+    seed_store: Store,
+) -> None:
+    from restaurant_api.api.deps import get_current_tenant_id
+
+    app.dependency_overrides[get_current_tenant_id] = lambda: seed_tenant.id
+    other = Store(
+        tenant_id=seed_tenant.id,
+        name="別家分店",
+        address="別處",
+        phone="02-1111-1111",
+        opened_on=date(2026, 1, 1),
+        is_active=True,
+    )
+    db_session.add(other)
+    await db_session.flush()
+    mgr = await _employee(db_session, seed_tenant, seed_store, "A店店長", EmployeeRole.MANAGER)
+    h = _bearer(mgr)
+
+    own = await anon_client.get("/tables/floor", params={"store_id": str(seed_store.id)}, headers=h)
+    assert own.status_code == 200, own.text
+    for method, path, kw in [
+        ("GET", "/tables/floor", {"params": {"store_id": str(other.id)}}),
+        ("GET", "/kitchen/queue", {"params": {"store_id": str(other.id)}}),
+        ("GET", "/cash-drawer/current", {"params": {"store_id": str(other.id)}}),
+        (
+            "POST",
+            "/cash-drawer/open",
+            {
+                "json": {
+                    "store_id": str(other.id),
+                    "opened_by": str(mgr.id),
+                    "opening_float": "1000",
+                }
+            },
+        ),
+        ("POST", "/clock/in", {"json": {"employee_id": str(mgr.id), "store_id": str(other.id)}}),
+    ]:
+        r = await anon_client.request(method, path, headers=h, **kw)
+        assert r.status_code == 403, f"{method} {path} → {r.status_code} {r.text}"
 
 
 # ── live floor WebSocket ────────────────────────────────────────────────────

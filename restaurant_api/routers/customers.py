@@ -24,7 +24,7 @@ import uuid
 from fastapi import APIRouter, Query, status
 
 from ..api.deps import DbSession, TenantId
-from ..api.staff_auth import STAFF_ONLY, Staff
+from ..api.staff_auth import MANAGER_ONLY, STAFF_ONLY, Staff
 from ..models import CustomerTier
 from ..schemas.customers import (
     CustomerCreate,
@@ -121,6 +121,7 @@ async def list_customers(
 
 @router.patch(
     "/{customer_id}",
+    dependencies=MANAGER_ONLY,
     response_model=CustomerResponse,
     summary="部分更新會員資料",
 )
@@ -137,6 +138,7 @@ async def patch_customer(
 
 @router.delete(
     "/{customer_id}",
+    dependencies=MANAGER_ONLY,
     response_model=CustomerResponse,
     summary="軟刪除 (sets deleted_at, 保留歷史紀錄)",
 )
@@ -186,6 +188,7 @@ async def redeem_points(
 
 @router.post(
     "/{customer_id}/stored-value/top-up",
+    dependencies=MANAGER_ONLY,
     response_model=StoredValueBalanceResponse,
     status_code=status.HTTP_201_CREATED,
     summary="儲值 (寫入 topup + 加贈 ledger, 回傳新餘額)",

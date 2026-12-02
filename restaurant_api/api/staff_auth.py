@@ -15,12 +15,14 @@ imports from ``auth``), which is why it is a separate file and not in ``auth``.
 
 from __future__ import annotations
 
+import json
 import uuid
 from typing import Annotated
 
-from fastapi import Cookie, Depends, Header, WebSocket
+from fastapi import Cookie, Depends, Header, Request, WebSocket
 
 from ..config import get_settings
+from ..models import EmployeeRole
 from .auth import COOKIE_NAME, AdminPrincipal, verify_session_token
 from .errors import AuthenticationError, AuthorizationError
 from .pos_auth import PosPrincipal, verify_pos_token
@@ -67,8 +69,53 @@ def optional_staff(
 
 MaybeStaff = Annotated[StaffPrincipal | None, Depends(optional_staff)]
 
-# Router-level gate: ``APIRouter(dependencies=STAFF_ONLY)``.
-STAFF_ONLY = [Depends(require_staff)]
+async def require_staff_in_store(request: Request, staff: Staff) -> StaffPrincipal:
+    """Staff login + POS store scoping on the request's own ``store_id``.
+
+    A POS token is bound to one store; if the caller names a different
+    ``store_id`` (query string or JSON body) it gets 403. Admin is chain-wide.
+    Endpoints addressed by a row id (``/tables/sessions/{id}``) aren't covered
+    here — those ids are only discoverable through the store-scoped lists.
+    """
+    if not isinstance(staff, PosPrincipal):
+        return staff
+    named: list[str] = []
+    if q := request.query_params.get("store_id"):
+        named.append(q)
+    if request.headers.get("content-type", "").startswith("application/json"):
+        raw = await request.body()  # cached by Starlette; the endpoint re-reads it
+        try:
+            body = json.loads(raw) if raw else None
+        except ValueError:
+            body = None
+        if isinstance(body, dict) and isinstance(body.get("store_id"), str):
+            named.append(body["store_id"])
+    if any(s.lower() != str(staff.store_id) for s in named):
+        raise AuthorizationError("無權操作其他門市的資料")
+    return staff
+
+
+# Router-level gate: ``APIRouter(dependencies=STAFF_ONLY)`` — login + store scope.
+STAFF_ONLY = [Depends(require_staff_in_store)]
+
+# POS roles trusted with money / record-erasing back-office actions.
+_MANAGER_ROLES = frozenset({EmployeeRole.OWNER, EmployeeRole.MANAGER})
+
+
+def require_manager(staff: Staff) -> StaffPrincipal:
+    """店長以上: admin cookie, or a POS owner/manager token; other staff get 403.
+
+    For actions that move money or erase records outside the till flow
+    (stored-value top-up, deleting / editing members, discount rules, stock
+    adjustments). Till-flow sensitive actions (退菜/折扣) keep their inline
+    manager-PIN override via ``authorize_sensitive`` instead.
+    """
+    if isinstance(staff, PosPrincipal) and staff.role not in _MANAGER_ROLES:
+        raise AuthorizationError("需要店長權限")
+    return staff
+
+
+MANAGER_ONLY = [Depends(require_manager)]
 
 
 def staff_from_websocket(websocket: WebSocket) -> StaffPrincipal | None:
@@ -100,12 +147,15 @@ def require_store_access(staff: StaffPrincipal, store_id: uuid.UUID) -> None:
 
 
 __all__ = [
+    "MANAGER_ONLY",
     "STAFF_ONLY",
     "MaybeStaff",
     "Staff",
     "StaffPrincipal",
     "optional_staff",
+    "require_manager",
     "require_staff",
+    "require_staff_in_store",
     "require_store_access",
     "staff_from_websocket",
 ]

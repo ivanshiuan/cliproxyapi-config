@@ -23,7 +23,7 @@ from typing import Annotated
 from fastapi import APIRouter, Query, Response, status
 
 from ..api.deps import DbSession, TenantId
-from ..api.staff_auth import STAFF_ONLY
+from ..api.staff_auth import MANAGER_ONLY, STAFF_ONLY
 from ..models import MovementType
 from ..schemas.stock import (
     AdjustmentCreateRequest,
@@ -113,6 +113,7 @@ async def list_purchases(
 
 @router.post(
     "/adjustments",
+    dependencies=MANAGER_ONLY,
     response_model=AdjustmentResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Record a 盤點 stock adjustment (one signed stock_movements row).",
