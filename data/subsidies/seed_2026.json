@@ -45,10 +45,10 @@
     "how_to_apply": "線上申請（工商憑證登入），上傳研發計畫書並送出取得收執聯",
     "apply_url": "https://gcis.nat.gov.tw/neo-s/Web/Default.aspx",
     "required_documents": ["研發計畫書", "公司登記證明", "工商憑證 IC 卡", "近年營收證明"],
-    "source_urls": ["https://gcis.nat.gov.tw/neo-s/Web/Default.aspx", "https://startup.sme.gov.tw/home/modules/funding/detail/?sId=13"],
+    "source_urls": ["https://gcis.nat.gov.tw/neo-s/Web/Default.aspx", "https://startup.sme.gov.tw/home/modules/funding/detail/?sId=13", "https://www.bnext.com.tw/article/92923/1cz2yfgx"],
     "as_of": "2026-08-04",
     "confidence": "web_search",
-    "next_round_hint": "115 年度第二梯次不辦理；關注 116 年度（預計 2026 年底公告）",
+    "next_round_hint": "115 年度第二梯次不辦理。116 年度：數位時代報導預計 2026 年 12 月中旬公告（2026-11-30 查到，單一來源、未確認，以 SIIR 官網為準）",
     "notes": "餐飲業為重點扶持領域之一"
   },
   {
@@ -575,24 +575,24 @@
     "name": "深科技驅動中小企業跨域創新計畫（企業跨域研發補助）",
     "agency": "經濟部中小及新創企業署（執行單位：財團法人中衛發展中心）",
     "category": "grant",
-    "status": "unknown",
-    "window_open": null,
-    "window_close": null,
-    "max_amount_twd": null,
-    "subsidy_rate": null,
-    "amount_notes": "補助上限與補助比例未確認（申請須知全文讀不到）。報導中的 SBIR 先期研究 150 萬、研究開發 1,200 萬是 SBIR 各階段的上限，不是本計畫的數字，不可套用",
+    "status": "open",
+    "window_open": "2026-10-14",
+    "window_close": "2026-12-07",
+    "max_amount_twd": "9000000",
+    "subsidy_rate": "50%",
+    "amount_notes": "每案（整個聯盟合計）補助上限 900 萬元，補助款不得超過計畫總經費 50%，各科目也須補助款≦自籌款。自籌款不得超過企業在受理截止日前的實收資本額（補助款≦自籌款≦實收資本額）；以帝國實收資本額 500 萬計，帝國分攤的自籌款最多 500 萬（是否按各成員分別計算，須知未寫明）。900 萬是整個聯盟的上限，不是帝國單獨能拿的金額",
     "eligibility": {
-      "requires": ["符合中小企業或新創企業資格（認定方式未確認）", "與其他企業跨域合作研發（合作家數、條件未確認）"],
-      "notes": "116 年度申請須知寫明目的是鼓勵中小及新創企業跨域合作；政策依據含「中小微企業多元振興發展計畫」「AI 新十大建設」。帝國可用自研的 AI 營運軟體結合餐飲場域找夥伴提案，但是否符合計畫的「深科技」定義未確認"
+      "requires": ["與至少 1 家非關係人的中小企業組成跨域研發聯盟（2 家以上），推派 1 家為主導廠商，並簽跨域研發聯盟合作協議書", "提案須屬 116 年度三主軸之一（代理式 AI 與領域應用、永續 AI 與災防管理、物理 AI 與服務），結案時須已試量產、試營運或上市", "自籌款至少等於補助款，且不超過實收資本額（帝國 500 萬）"],
+      "notes": "聯盟成員都須是中小企業（實收資本額 1 億元以下，或經常僱用員工未滿 200 人），且是國內依法登記的營利事業；成員之間不得為關係人；每家企業限參與 1 案。3 年內欠稅、最近 3 年嚴重違反環保／勞工／食安法規且情節重大、有陸資等情形不得申請（帝國已確認無欠稅、無勞動違規）。帝國 2023 年設立，屬須知所稱新創企業（公告日前 8 年內設立），聯盟有新創可在「成員合作性」加分。「代理式 AI 與領域應用」主軸明列服務業場域、營運流程優化與服務體驗升級，和帝國自研的 AI 營運軟體最接近"
     },
-    "how_to_apply": "SBIR 計畫專案辦公室受理（sbir.sme.gov.tw/cross/info），諮詢專線 0800-888-968；受理期間與送件方式以 SBIR 官網公告為準",
+    "how_to_apply": "SBIR 官網企業跨域研發補助專區線上申請，受理至 2026-12-07 17:30，逾期不受理，不收紙本。採實體會議審查（每案最多 6 人出席，各聯盟成員至少 1 人）。計畫執行期間為核定當月 1 日起至 2027-10-15。諮詢專線 0800-888-968",
     "apply_url": "https://sbir.sme.gov.tw/cross/info",
-    "required_documents": [],
-    "source_urls": ["https://www.moea.gov.tw/MNS/populace/news/wHandNews_File.ashx?file_id=127963", "https://www.moea.gov.tw/Mns/populace/news/wHandNews_File.ashx?file_id=127958", "https://udn.com/news/story/7238/9536257", "https://wantrich.chinatimes.com/news/20260610900037-420101"],
-    "as_of": "2026-11-16",
-    "confidence": "web_search",
-    "next_round_hint": null,
-    "notes": "116 年度（2027）企業跨域研發補助申請須知，2026-10-14 核定版，經濟部網站公告。受理期間、補助上限、補助比例、申請資格細節都未確認。報導所說 SBIR「跨域型」（鼓勵中小及新創企業跨域合作，運用創新科技或商業模式增加營收）應即此類補助，未確認。下一步：打 0800-888-968 或看 SBIR 官網跨域頁面，問受理時間與上限"
+    "required_documents": ["計畫申請表（附件 A，線上填寫）", "計畫書（附件 B）", "最近一年度損益及稅額計算表", "最近一個月納稅義務人違章欠稅查復表（國稅、地方稅皆無違章欠稅）", "最近一期勞保局投保單位被保險人名冊（參與研發人員）與投保人數資料", "蒐集個人資料告知事項暨同意書（附件 E，相關人員親簽）", "跨域研發聯盟合作協議書（附件 G）", "申請者自我檢查表（附件 D，各聯盟成員）", "計畫切結書（附件 L，各聯盟成員）", "公職人員及關係人身分關係揭露表（附件 K，具該身分者才需要）"],
+    "source_urls": ["https://sbir.sme.gov.tw/cross/info", "https://sbir.sme.gov.tw/cross/notice", "https://sbir.sme.gov.tw/cross/download", "https://www.moea.gov.tw/MNS/populace/news/wHandNews_File.ashx?file_id=127963", "https://www.moea.gov.tw/Mns/populace/news/wHandNews_File.ashx?file_id=127958"],
+    "as_of": "2026-11-29",
+    "confidence": "official",
+    "next_round_hint": "116 年度受理到 2026-12-07。過去三年都在 10 月中公告下一年度申請須知（114 年度 2024-10-11、115 年度 2025-10-17、116 年度 2026-10-14），117 年度尚未公告",
+    "notes": "116 年度申請須知 2026-10-14 核定，2026-11-29 已在 SBIR 官網查證原文（申請須知、FAQ、懶人包）。最大門檻是合作夥伴：至少 2 家非關係人的中小企業組聯盟，帝國不能自己申請。12/7 前找得到夥伴（例如 POS、設備或食材供應鏈的科技廠商）就可用代理式 AI 主軸提案；來不及就列為 117 年度目標，先把夥伴和計畫書準備好。名額不多：113 年度核定 13 件、114 年度 20 件、115 年度 19 件"
   },
   {
     "id": "moea-rd-layout",
@@ -642,5 +642,29 @@
     "confidence": "web_search",
     "next_round_hint": "受理至 2027-07-31，經費用罄可能提前截止",
     "notes": "115–116 年度計畫，申請須知 115 年 4 月版（官方原文讀不到，內容來自搜尋摘要）。補助金額、最低開班人數、申請網址都未確認。下一步：洽商業服務業 AI 人才辦公室，問最低開班人數與企業要自付多少"
+  },
+  {
+    "id": "mol-parenting-flex-work",
+    "name": "友善職場育兒彈性工作安排措施獎勵及補助",
+    "agency": "勞動部（各直轄市、縣市政府受理審查）",
+    "category": "wage_subsidy",
+    "status": "upcoming",
+    "window_open": "2027-01-01",
+    "window_close": null,
+    "max_amount_twd": "45000",
+    "subsidy_rate": null,
+    "amount_notes": "金額為育兒減工時薪資補助每名員工每年上限 4.5 萬元，每家每年最高 135 萬元（依實際照給的薪資補助）。另有：職務代理津貼補助每日 800 元或每小時 100 元，每名代理人每月最高 1.76 萬元；新聘替代人力招募補助每人 2 萬元（僱用未滿 200 人才能申請，和職代津貼擇一）；制度獎勵為公告制度且實施滿一年，每項 2 萬元，29 人以下小微企業每項 3 萬元，最多 5 項",
+    "eligibility": {
+      "requires": ["有育有未滿 12 歲子女的員工，勞雇雙方同意每天減少至少 1 小時工時且薪資照給（每月至少 10 天、累計至少 3 個月、減少總時數至少 30 小時）"],
+      "notes": "減工時薪資補助與職代津貼不分企業規模；新聘替代人力招募補助限僱用未滿 200 人。公立學校、政府機關與國營事業不適用。帝國 15 人，制度獎勵適用小微企業每項 3 萬元"
+    },
+    "how_to_apply": "2027-01-01 起透過勞動部「友善職場育兒補助系統」線上申請，或紙本寄送；由各直轄市、縣市政府按季審查，於每年 2、5、8、11 月底前撥款",
+    "apply_url": null,
+    "required_documents": [],
+    "source_urls": ["https://www.mol.gov.tw/1607/1632/1633/101248/", "https://www.mol.gov.tw/media/fwjfh3mj/%E9%99%84%E4%BB%B6_%E5%8F%8B%E5%96%84%E8%81%B7%E5%A0%B4%E8%82%B2%E5%85%92%E5%BD%88%E6%80%A7%E5%B7%A5%E4%BD%9C%E5%AE%89%E6%8E%92%E6%8E%AA%E6%96%BD%E7%8D%8E%E5%8B%B5%E5%8F%8A%E8%A3%9C%E5%8A%A9.pdf?mediaDL=true", "https://technews.tw/?p=1652361", "https://www.nownews.com/news/6893001", "https://ec.ltn.com.tw/article/breakingnews/5451768"],
+    "as_of": "2026-11-30",
+    "confidence": "web_search",
+    "next_round_hint": "2027-01-01 起實施；每年申請截止日未確認",
+    "notes": "勞動部 2026-11-17 發布要點，2027-01-01 起實施（勞動部網站讀不到，內容來自勞動部頁面的搜尋摘要與多家報導，金額互相一致）。申請截止日、應備文件未確認。帝國若有員工育有 12 歲以下子女，可讓他每天少做 1 小時、薪水照給，由政府補回；餐飲業要先排好代班"
   }
 ]
