@@ -20,6 +20,7 @@ import uuid
 from fastapi import APIRouter, Query, status
 
 from ..api.deps import DbSession, TenantId
+from ..api.staff_auth import STAFF_ONLY
 from ..models import KitchenStation, KitchenStatus
 from ..schemas.kitchen import KitchenLineResponse, KitchenStatusPatch
 from ..services import kitchen_service
@@ -31,7 +32,7 @@ _Q_STATUS = Query(default=None)
 _Q_LIMIT = Query(default=200, ge=1, le=500)
 
 
-router = APIRouter(prefix="/kitchen", tags=["kitchen"])
+router = APIRouter(prefix="/kitchen", tags=["kitchen"], dependencies=STAFF_ONLY)
 
 
 @router.get(
@@ -69,9 +70,7 @@ async def patch_kitchen_line_status(
     session: DbSession,
     tenant_id: TenantId,
 ) -> KitchenLineResponse:
-    return await kitchen_service.patch_line_status(
-        session, line_id, payload, tenant_id=tenant_id
-    )
+    return await kitchen_service.patch_line_status(session, line_id, payload, tenant_id=tenant_id)
 
 
 __all__ = ["router"]

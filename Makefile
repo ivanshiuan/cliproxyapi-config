@@ -26,8 +26,16 @@ $(VENV)/bin/python:
 	$(PIP) install --upgrade pip
 
 .PHONY: install
-install: $(VENV)/bin/python ## Create venv and install DevSwarm in editable mode
-	$(PIP) install -e .
+install: $(VENV)/bin/python ## Create venv; install the project (editable) + the pinned lint/type toolchain
+	$(PIP) install -e . -r requirements-dev.txt
+
+.PHONY: bootstrap
+bootstrap: ## One command from a bare checkout: venv + deps + local Postgres role/db/extensions + migrations (no docker)
+	bash scripts/bootstrap_env.sh
+
+.PHONY: env-check
+env-check: ## Report what the dev environment is missing (changes nothing; exit 1 if anything is)
+	bash scripts/bootstrap_env.sh --check
 
 .PHONY: clean
 clean: ## Remove caches and build artifacts (keeps venv and workspace)
@@ -52,11 +60,10 @@ test-fast: ## Run tests assuming env is already set up
 
 .PHONY: lint
 lint: install ## Lint with ruff (read-only)
-	$(VENV)/bin/python -m ruff check devswarm restaurant_api tests scripts
+	$(VENV)/bin/python -m ruff check devswarm restaurant_api tigerline subsidy_radar tests scripts
 
 .PHONY: typecheck
-typecheck: install ## Run pyright type checker
-	$(VENV)/bin/pip install --quiet pyright
+typecheck: install ## Run pyright type checker (version pinned in requirements-dev.txt)
 	$(VENV)/bin/pyright
 
 .PHONY: fmt
@@ -134,7 +141,7 @@ db-smoke: install ## End-to-end insert/select smoke against real DB
 .PHONY: db-truncate
 db-truncate: ## Wipe all rows (DB owner only; bypasses ledger append-only rules)
 	PGPASSWORD=$$RESTO_DB_PASSWORD psql -h $$RESTO_DB_HOST -U $$RESTO_DB_USER -d $$RESTO_DB_NAME -c \
-		"TRUNCATE TABLE order_payments, order_discounts, order_lines, orders, waste_events, staff_meal_events, tasting_events, time_clocks, shifts, leave_requests, customer_points_ledger, customers, stock_movements, recipes, menu_items, menu_categories, ingredients, cash_drawer_sessions, audit_log, employees, stores, tenants CASCADE;"
+		"TRUNCATE TABLE order_events, order_payments, order_discounts, order_lines, orders, table_sessions, dining_tables, waste_events, staff_meal_events, tasting_events, time_clocks, shifts, leave_requests, customer_points_ledger, customers, stock_movements, recipes, menu_items, menu_categories, ingredients, cash_drawer_sessions, audit_log, employees, stores, tenants CASCADE;"
 
 .PHONY: seed
 seed: install ## Seed demo restaurant data (1 tenant, 1 store, 5 employees, 12 menu items, 3 customers)
@@ -162,13 +169,21 @@ demo-flow: install ## Run the end-to-end POS day flow (打卡→開單→結帳�
 
 .PHONY: full-check
 full-check: install ## Run every quality gate: ruff + pyright + pytest + db-smoke + migration drift
-	$(VENV)/bin/ruff check devswarm restaurant_api tests scripts
+	$(VENV)/bin/ruff check devswarm restaurant_api tigerline subsidy_radar tests scripts
 	$(VENV)/bin/pyright
-	$(PYTEST) tests/
+	$(PYTEST) tests/ --ignore=tests/tigerline
 	cd restaurant_api && ../$(VENV)/bin/alembic check
 	$(PY) scripts/smoke_db.py
 	@echo
 	@echo "✅ Full quality gate green."
+
+.PHONY: status-report
+status-report: install ## Regenerate docs/STATUS.md from the checkout (measured facts: tests, tables, API, engine wiring)
+	$(PY) scripts/status_report.py
+
+.PHONY: tigerline-check
+tigerline-check: install ## Run the TIGER LINE PRIME (sports CLI) tests — separate product, separate gate
+	$(PYTEST) tests/tigerline
 
 .PHONY: coverage
 coverage: install ## Run the suite with line + branch coverage; term-missing summary
@@ -238,12 +253,44 @@ docker-prod-up: ## Bring up production-shape stack (requires .env.production)
 docker-prod-down: ## Tear down production-shape stack
 	docker compose -f restaurant_api/docker-compose.production.yml down
 
+# ----- subsidy radar -----------------------------------------------------
+
+.PHONY: subsidy-scan
+subsidy-scan: install ## Run subsidy radar pipeline (offline) → docs/subsidies/RADAR_2026.md
+	$(PY) -m subsidy_radar scan
+
+.PHONY: subsidy-list
+subsidy-list: install ## List all subsidy programs in seed data
+	$(PY) -m subsidy_radar list
+
+.PHONY: subsidy-match
+subsidy-match: install ## Run eligibility matching only (no action plans)
+	$(PY) -m subsidy_radar match
+
+.PHONY: subsidy-status
+subsidy-status: install ## Show tracked subsidy applications (deadline, documents still missing)
+	$(PY) -m subsidy_radar status
+
+.PHONY: subsidy-remind
+subsidy-remind: install ## Print subsidy deadline + missing-document reminders (ARGS="--send --to <id>" pushes to LINE)
+	$(PY) -m subsidy_radar remind $(ARGS)
+
+.PHONY: subsidy-daily
+subsidy-daily: install ## Daily subsidy digest: countdown, review follow-ups (ARGS="--fetch --send" for announcements + LINE)
+	$(PY) -m subsidy_radar daily $(ARGS)
+
 # ----- file ingest -------------------------------------------------------
 
 .PHONY: to-md
 to-md: ## Convert a file to Markdown for token-cheap reading (usage: make to-md FILE=x.pdf [OUT=y.md])
 	@test -n "$(FILE)" || (echo "usage: make to-md FILE=<path> [OUT=<path>]" && exit 1)
 	uv run scripts/to_md.py "$(FILE)" $(if $(OUT),-o "$(OUT)",)
+
+.PHONY: watch-video
+watch-video: ## Split a video/YouTube into timestamped frames + transcript (usage: make watch-video FILE=x.mp4 [TRANSCRIBE=1])
+	@test -n "$(FILE)" || (echo "usage: make watch-video FILE=<path|youtube-url> [TRANSCRIBE=1] [FRAMES=N]" && exit 1)
+	$(if $(TRANSCRIBE),uv run --with faster-whisper,uv run) scripts/watch_video.py "$(FILE)" \
+		$(if $(TRANSCRIBE),--transcribe,) $(if $(FRAMES),--frames "$(FRAMES)",)
 
 # ----- info --------------------------------------------------------------
 

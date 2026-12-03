@@ -1,12 +1,13 @@
 """Background jobs — nightly maintenance the schema implicitly requires.
 
-Three jobs run via APScheduler (in-process):
+Jobs run via APScheduler (in-process):
 
   expiry_warning      03:00 daily  — flag ingredients within N days of expiry
   points_expire       03:30 daily  — write reversing rows for expired points
   campaign_expiry     03:45 daily  — expire wheel-spin vouchers past their window
   cogs_variance_check 04:00 daily  — compare actual vs theoretical COGS by store
   membership_lifecycle 04:15 daily — tier recompute + birthday + dormant win-back
+  crm_followup        04:30 daily  — dormant VIP → auto follow-up task
 
 The scheduler is intentionally *in-process* (not Celery / arq) for Phase 1.
 Single-instance restaurant scale doesn't need distributed workers. Phase 2
@@ -31,6 +32,7 @@ from ..config import get_settings
 from ..middleware import configure_logging
 from .campaign_expiry import run_campaign_voucher_expiry
 from .cogs_variance import run_cogs_variance_check
+from .crm_followup import run_crm_followup
 from .expiry_warning import run_expiry_warning
 from .membership_lifecycle import run_membership_lifecycle
 from .points_expire import run_points_expire
@@ -86,6 +88,14 @@ def _register(scheduler: AsyncIOScheduler) -> None:
         coalesce=True,
         misfire_grace_time=600,
     )
+    scheduler.add_job(
+        _wrap("crm_followup", run_crm_followup),
+        trigger=CronTrigger(hour=4, minute=30, timezone=tz),
+        id="crm_followup",
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=600,
+    )
 
 
 def _wrap(name: str, fn: JobFn) -> JobFn:
@@ -128,6 +138,7 @@ async def run_scheduler() -> None:
 __all__ = [
     "run_campaign_voucher_expiry",
     "run_cogs_variance_check",
+    "run_crm_followup",
     "run_expiry_warning",
     "run_membership_lifecycle",
     "run_points_expire",

@@ -25,6 +25,9 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, status
 
 from ..api.deps import DbSession
+from ..api.errors import AuthorizationError
+from ..api.pos_auth import PosPrincipal
+from ..api.staff_auth import STAFF_ONLY, Staff, StaffPrincipal
 from ..schemas.clock import (
     ClockInRequest,
     ClockInResponse,
@@ -38,7 +41,7 @@ from ..services import clock_service
 from ..services.clock_service import IsHolidayFn
 from ..services.holiday_calendar import get_calendar
 
-router = APIRouter(prefix="/clock", tags=["clock"])
+router = APIRouter(prefix="/clock", tags=["clock"], dependencies=STAFF_ONLY)
 
 
 def get_is_holiday() -> IsHolidayFn:
@@ -54,6 +57,15 @@ def get_is_holiday() -> IsHolidayFn:
 IsHolidayDep = Annotated[IsHolidayFn, Depends(get_is_holiday)]
 
 
+def _ensure_self(staff: StaffPrincipal, employee_id: uuid.UUID) -> None:
+    """POS staff may only clock / request leave for themselves (anti buddy-punching).
+
+    The 店長後台 (admin cookie) may act for anyone, e.g. to fix a missed punch.
+    """
+    if isinstance(staff, PosPrincipal) and staff.employee_id != employee_id:
+        raise AuthorizationError("只能幫自己打卡或請假")
+
+
 @router.post(
     "/in",
     response_model=ClockInResponse,
@@ -63,7 +75,9 @@ IsHolidayDep = Annotated[IsHolidayFn, Depends(get_is_holiday)]
 async def post_clock_in(
     payload: ClockInRequest,
     session: DbSession,
+    staff: Staff,
 ) -> ClockInResponse:
+    _ensure_self(staff, payload.employee_id)
     return await clock_service.clock_in(session, payload)
 
 
@@ -76,8 +90,10 @@ async def post_clock_in(
 async def post_clock_out(
     payload: ClockOutRequest,
     session: DbSession,
+    staff: Staff,
     is_holiday: IsHolidayDep,
 ) -> ClockOutResponse:
+    _ensure_self(staff, payload.employee_id)
     return await clock_service.clock_out(session, payload, is_holiday=is_holiday)
 
 
@@ -90,7 +106,9 @@ async def post_clock_out(
 async def post_leave_request(
     payload: LeaveRequestCreate,
     session: DbSession,
+    staff: Staff,
 ) -> LeaveRequestResponse:
+    _ensure_self(staff, payload.employee_id)
     return await clock_service.create_leave_request(session, payload)
 
 

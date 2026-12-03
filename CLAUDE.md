@@ -9,8 +9,8 @@
 ## 一句話這是什麼
 
 **台灣全域 AI 餐飲智慧營運作業系統**。雙層架構：
-- **DevSwarm**（LangGraph 4-agent 蜂群）→ 自動產出程式碼
-- **RestSwarm**（FastAPI + 25-table PG + LINE）→ 真實餐飲後端
+- **DevSwarm**（LangGraph 5-agent 蜂群：PM/Architect/Coder/Reviewer/QA）→ 自動產出程式碼
+- **RestSwarm**（FastAPI + 34-table PG + LINE）→ 真實餐飲後端
 
 完整願景：`docs/00_vision.md`、路徑：`docs/06_execution_plan.md`。
 
@@ -55,7 +55,7 @@
 │   ├── commands/                # 自訂 slash commands
 │   └── agents/                  # 正式 subagent 定義
 │
-├── devswarm/                    # AI 蜂群本體（2,500 LOC）
+├── devswarm/                    # AI 蜂群本體（~4,000 LOC）
 │   ├── cli.py / __main__.py     # 入口
 │   ├── graph.py                 # LangGraph 拓撲
 │   ├── state.py                 # SwarmState TypedDict
@@ -63,23 +63,25 @@
 │   ├── llm.py                   # Anthropic SDK wrapper (prompt cache)
 │   ├── sandbox.py               # pytest subprocess
 │   ├── workspace.py             # 沙盒檔案系統
-│   ├── prompts/                 # 4 agent 系統提示 + 版本登記
-│   └── nodes/                   # 4 agent node 實作
+│   ├── prompts/                 # 5 agent 系統提示 + 版本登記
+│   └── nodes/                   # 5 agent node 實作（pm/architect/coder/reviewer/qa）
 │
-├── restaurant_api/              # Phase 1 餐飲後端（6,500+ LOC）
+├── restaurant_api/              # Phase 1 餐飲後端（~17,000 LOC）
 │   ├── main.py                  # FastAPI app + 路由註冊 + middleware
 │   ├── config.py                # Pydantic Settings
 │   ├── database.py              # async engine + session
 │   ├── docker-compose.yml       # PG + Redis（開發用）
 │   ├── docker-compose.production.yml  # 真實上線 stack
 │   ├── Dockerfile               # multi-stage、non-root、tini PID-1
-│   ├── alembic/                 # 3 份遷移
-│   ├── models/                  # 25 表 SQLAlchemy（含 audit_log、embeddings）
+│   ├── alembic/                 # 10 份遷移
+│   ├── models/                  # 17 個 model 檔（含 audit_log、embeddings、hr、campaigns…）
 │   ├── middleware/              # RequestContext + 結構化 JSON 日誌
 │   ├── api/                     # deps.py + errors.py + health.py（/live + /ready）
 │   ├── schemas/                 # Pydantic 請求/回應（每 router 一檔）
 │   ├── services/                # 業務邏輯（純 async，無 HTTP；含 audit_service）
-│   ├── routers/                 # FastAPI APIRouter（每模組一檔）
+│   ├── routers/                 # 11 個 FastAPI APIRouter：orders/stock/clock/events/
+│   │                             #   reservations/campaigns/customers/membership/
+│   │                             #   kitchen/ugc/line_webhook
 │   ├── jobs/                    # APScheduler 背景任務（expiry/points/COGS）
 │   └── integrations/line/       # LINE 統一通道（Stub + HTTP skeleton）
 │
@@ -116,15 +118,20 @@
 │   ├── demo_flow.py             # `make demo-flow` 跑完整 POS 一日
 │   └── smoke_db.py              # `make db-smoke` DB 端到端驗證
 │
-├── tests/                       # 106 個 pytest
+├── tests/                       # 438 個 pytest（45 檔）
 │   ├── conftest.py              # DB savepoint fixtures + AsyncClient
-│   ├── routers/                 # 37 router 整合測（real PG）
-│   ├── test_state.py
-│   ├── test_workspace.py
-│   ├── test_sandbox.py
-│   ├── test_graph_mock.py       # mocked end-to-end DevSwarm
-│   ├── test_line_integration.py
-│   ├── test_restaurant_api.py
+│   ├── routers/                 # 147 個 router 整合測（real PG）：orders/stock/
+│   │                             #   clock/events/reservations/campaigns/customers/
+│   │                             #   kitchen/growth/admin_auth
+│   ├── services/                # profit_calc/bom_consumer/discount_resolver/
+│   │                             #   cogs_variance_detector/labor_hours_classifier/
+│   │                             #   uniform_invoice_validator/holiday_calendar
+│   ├── jobs/                    # campaign_expiry/membership_lifecycle/points_expire
+│   ├── test_state.py / test_workspace.py / test_sandbox.py / test_graph_mock.py
+│   ├── test_line_integration.py / test_line_webhook.py / test_restaurant_api.py
+│   ├── test_membership_service.py / test_membership_stats.py / test_rfm_service.py
+│   ├── test_referral_service.py / test_stored_value_service.py / test_streak_service.py
+│   ├── test_ugc_service.py / test_audit_service.py / test_middleware.py
 │   └── test_imports.py
 │
 └── workspace/                   # DevSwarm 產出（gitignored）
@@ -196,6 +203,66 @@ DB 沒起：`sudo service postgresql start`。
 ### ruff 抱怨中文標點
 demo / seed 腳本已加 `RUF001` per-file ignore。
 
+### SQLEnum(native_enum=False) 存的是 enum **NAME** 不是 value
+`SQLEnum(OrderStatus, native_enum=False)` 寫進 DB 的是 `"OPEN"`（member name），不是 `"open"`（value）。
+所以：**server_default 要用 `.name`**（加 NOT NULL 欄位時會回填舊列，用 value 會讓舊列 ORM 讀不回來）、
+**partial index 的 WHERE 條件也要比對 NAME**（寫 `status = 'open'` 的唯一索引會永遠不生效）。
+測試釘在 `tests/test_tables_model.py`。
+
+### 測試中不要 `await db_session.rollback()`
+savepoint fixture 會連 seed_tenant/seed_store 一起回滾，之後的 INSERT 全撞 FK。
+要測 IntegrityError 就把它放在該測試最後一步，或拆成獨立測試。
+
+### 即時事件（WebSocket）廣播一定要在 commit 之後
+`services/event_hub.record_event()` 只做兩件事：寫 `order_events` 列（跟本次 mutation 同一 transaction，
+原子性 — 事件存在 ⟺ 交易 commit）＋ 把事件塞進 request-scoped 的 ContextVar buffer。
+**真正 `hub.publish()` 廣播是在 `api/deps.get_db` commit 成功之後才 drain buffer 執行**。
+不要在 service 裡直接 publish — 否則交易一 rollback，平板就收到幻影事件。
+斷線重連用 `?after=<seq>` 從 `order_events` 補拉（seq 是 IDENTITY 單調游標）；client 用 seq 去重，
+所以「subscribe 早於 catch-up」的重疊重送是安全的（設計如此，不是 bug）。
+測試的 `client` fixture 覆寫 `get_db`（不含 buffer 包裝）→ record_event 照樣寫列但不廣播，正好適合斷言持久層。
+
+### 已收款帳單不得再降價（拆單後退菜/招待的錢流洞）
+拆單先收部分款後，改量/退菜/招待/移除服務費都可能把應收壓到低於已收 →
+結帳算出負數叫店員「找零」。`pos_order_service._guard_not_below_paid` 在
+每個會降價的 mutation 後擋 409。新增會影響金額的操作時**必須**掛這個守衛。
+回歸測試在 test_p7_billing（每情境獨立開桌 — 見下一條）。
+
+### 同 session 重新 select 不會刷新已載入的 collection
+service 內 `session.add(子列)` 後再 `_load_order_with_relations` 重查，
+identity map 會回傳**同一個物件、collection 還是舊的**（selectinload 不會
+重跑）。要讓記憶體與 DB 同步：**append 到 relationship**（如
+`order.discounts.append(row)`），不要 bare `session.add`。
+apply_discount 的招待守衛曾因此漏擋。
+
+### L3 端到端驗證（起真 server 打真 DB）後一定要清 DB
+手動 curl/腳本 commit 進 resto_dev 的資料會殘留，讓 savepoint 測試（掃全表計數的那種，
+如 test_create_empty_order）看到多餘列而失敗。驗完跑 `make db-truncate` 清乾淨。
+
+L3 腳本裡連續兩支請求（例如 `POST /tables` 建桌緊接著 `POST /tables/{id}/open`）偶爾會在
+毫秒級間距內對剛 commit 的列讀到 404/查無資料——這是這個沙盒 Postgres 連線池偶發的
+read-after-write 可見度延遲，不是 app bug（用同一顆 DB session 的 pytest savepoint fixture
+從沒踩過）。不要因此改動 production code；L3 腳本裡對「建立後立刻讀」的呼叫加個 3-5 次、
+每次間隔 ~150ms 的重試即可，之後就穩定。
+
+### 退菜/折扣的 audit `actor_id` 是「授權者」，必須是真員工（FK employees）
+`pos_order_service.void_line`/`apply_discount` 經 `authorize_sensitive` 決定授權者
+（self=登入者、override=覆核主管），audit 用那個 `actor_id`。`audit_log.actor_id` 有 FK 到
+`employees`，所以測試若用假的 `PosPrincipal(employee_id=uuid4())` 覆寫 `get_pos_principal`，
+退菜一 audit 就撞 FK。**測試要建一個真的 Employee 當授權者**（見 test_pos_orders_router 的
+`client` fixture 建 manager）。gate 本身（deny/override/wrong-pin）在 test_pos_auth_router 用真 PIN 測。
+
+### POS 前台任何「取代 `#tmBody`」的 prompt，收尾一定要 `reopenOrder()` 不是 `loadOrder()`
+`pos_static/index.html` 的桌況帳單活在 `#tmBody` 底下的 `#orderPanel` 包裝 div。
+折扣/服務費/加點口味這類 prompt sheet 直接 `$("tmBody").innerHTML = "...表單..."` 整個蓋掉，
+連 `#orderPanel` 這個包裝 div 都一起消失。此時若收尾呼叫 `loadOrder(t.session)`（它内部抓
+`$("orderPanel")` 塞 innerHTML），會拿到 `null` 直接壞掉（`Cannot set properties of null`），
+帳單畫面卡在表單頁不會刷新——**這是瀏覽器互動才踩得到的 bug，L3 httpx 腳本測不出來**（P7.3
+用 Playwright 才抓到）。修法：用 `reopenOrder(sessionId)`（呼叫 `openTableModal(t)` 整個重建
+`tmBody`/`tmActions` 再重抓帳單），不要直接呼叫 `loadOrder`。新增任何會蓋掉 `tmBody` 的 prompt
+（口味選項、未來的加購/備註輸入）收尾都要走這條，並用 Playwright（`executablePath:
+'/opt/pw-browsers/chromium'`）真的點過一輪再算完工。
+
 ---
 
 ## 檔案攝取 — 看到檔案自己選武器（不用我下指令）
@@ -218,6 +285,7 @@ demo / seed 腳本已加 `RUF001` per-file ignore。
 | Office 檔 `.docx` `.pptx` `.xlsx` `.epub` | **先 `to_md.py` 轉** | Read 不直接吃這些；轉完表格/標題結構乾淨 |
 | 複雜 HTML（多層表格） | **先 `to_md.py` 轉** | 去殼留結構，省 token |
 | 掃描檔 / 照片型發票（需 OCR） | 先用 `Read` 看圖；要抽文字再 `to_md.py --llm`（需 `OPENAI_API_KEY`） | 一般「看」用原生即可 |
+| 影片檔（mp4/mov…）/ YouTube 連結 | **用 `/watch-video`**（`scripts/watch_video.py` 抽幀 + 逐字稿再 Read） | Read 吃不了影片；先抽時間戳幀圖再逐張看（見 `docs/20`） |
 
 **鐵律**：`to_md.py` 只做「檔案→文字」。**任何要入帳的金額/品項，仍須走
 `restaurant_api` 結構化驗證 + 人工覆核，不可直接信轉出來的純文字**（呼應
@@ -256,6 +324,19 @@ demo / seed 腳本已加 `RUF001` per-file ignore。
 | 「審查目前 diff」 | 用 `/code-review` skill |
 | 「找 bug」 | 用 `/bugfix` skill |
 | 「文件交接」 | 看 `COMMANDER_HANDOFF.md` |
+| 「拆解這支影片 / 幫我看這部片 / 分析對手宣傳片 / 這支 YouTube 的敘事結構·鏡頭節奏·賣點」+ 影片路徑或 YouTube 連結 | 用 `/watch-video` command（抽時間戳幀圖 + 逐字稿再 Read 分析，見 `docs/20`） |
+| 「建檔 / digest / 整理這篇 / 幫我消化 / 存進知識庫 / 把 XX 學起來」+ 一條連結或內容 | 用 `digest` skill → 提煉成知識卡存 `docs/knowledge/` + 登進 `00_MOC.md` |
+| 「幫我開網站 / 登入抓資料 / 監看競品菜單價格 / 填沒 API 的後台表單 / 過驗證碼」 | 用 `browser-act` skill（需先開網路白名單，見 `docs/18`） |
+| 「帝國大腦怎麼運作 / 知識庫架構 / 格局圖」 | 看 `docs/19_empire_brain.md`；vault 入口 `docs/knowledge/00_MOC.md` |
+| 「設定 Obsidian / 裝 claude-obsidian / 第二大腦搬到本機」 | 看 `docs/20_obsidian_setup_guide.md`（本機安裝，雲端 session 裝不了，需在 Ivan 自己電腦上跑） |
+| 「早安 / 開工 / 今天狀況」 | 用 `/morning` command（起 DB、跑測試、列 backlog、亮 blocker） |
+| 「交接 / 收工 / 記錄進度」 | 用 `/handoff` command（更新 COMMANDER_HANDOFF.md） |
+| 「跑蜂群做 XX」 | 用 `/swarm` command（帶預算守門） |
+| 「部署 SID / 網站上線」 | 用 `deploy-sid` skill |
+| 「分析這場球 / 賽前 memo / 盤口」 | 用 `match-intel` skill（僅分析，不推薦下注） |
+| 「賽後覆盤 / 準備比賽輸入」 | 用 `tiger-pm` agent |
+| 「食安 / 勞基法 / 發票 / 對帳的領域問題」 | 用 `restaurant-domain-expert` agent |
+| 「找生圖 prompt / 海報·頭像·商品圖·社群圖靈感 / 幫文章配圖」 | 用 `ai-image-prompts` skill（10,000+ 社群 prompt 庫附樣圖，任何生圖模型通用；references 由 `scripts/setup.js` 自動下載，不進 git） |
 
 ---
 
