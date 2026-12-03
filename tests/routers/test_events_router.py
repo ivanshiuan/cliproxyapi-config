@@ -51,6 +51,7 @@ from restaurant_api.models import (
     WasteEvent,
 )
 from restaurant_api.routers import events as events_router_module
+from tests.auth_helpers import grant_staff_login
 
 # Mount the router onto the app once for the test session. ``main.py``
 # doesn't include it yet (mounting is the deploy-time orchestrator's job).
@@ -81,6 +82,7 @@ async def async_client(db_session: AsyncSession) -> AsyncIterator[httpx.AsyncCli
         yield db_session
 
     app.dependency_overrides[get_db] = _override
+    grant_staff_login()
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
         yield ac

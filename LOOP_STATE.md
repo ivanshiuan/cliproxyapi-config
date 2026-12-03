@@ -3,7 +3,7 @@
 > Auto-updated by `daily-brief` workflow. Do not edit manually.
 > Manual trigger: GitHub Actions → Daily Brief → Run workflow.
 
-last_run: 2026-07-15 01:06 UTC
+last_run: 2026-09-16 06:28 UTC
 pending_specs: 10
 open_decisions: 0
 
@@ -21,13 +21,13 @@ _(none found in COMMANDER_HANDOFF.md)_
 
 ### Last 7 Commits
 ```
-f4d74ec chore(loop): daily brief 2026-07-14 [skip ci]
-7b309f2 chore(loop): daily brief 2026-07-13 [skip ci]
-22799c1 chore(loop): daily brief 2026-07-10 [skip ci]
-a8e350a chore(loop): daily brief 2026-07-09 [skip ci]
-2a1491a chore(loop): update changelog draft [skip ci]
-dfdfeae Merge PR #27: BrowserAct + Empire Brain 知識庫初版
-f9069e1 feat: Obsidian-ready vault + MOC + empire canvas + full skill routing table
+9f397fe chore(loop): daily brief 2026-09-16 [skip ci]
+6fba3f8 chore(loop): daily brief 2026-09-15 [skip ci]
+a3ec6e2 chore(loop): daily brief 2026-09-14 [skip ci]
+731ab80 chore(loop): daily brief 2026-09-11 [skip ci]
+d84e61a chore(loop): daily brief 2026-09-10 [skip ci]
+6e4a2cb chore(loop): daily brief 2026-09-09 [skip ci]
+0167b8c chore(loop): daily brief 2026-09-08 [skip ci]
 ```
 
 ### Specs (10 total)
@@ -42,4 +42,4 @@ f9069e1 feat: Obsidian-ready vault + MOC + empire canvas + full skill routing ta
 - `stock_intake_router`
 - `uniform_invoice_validator`
 
-*2026-07-15 01:06 UTC / 09:06 Taipei*
+*2026-09-16 06:28 UTC / 14:28 Taipei*

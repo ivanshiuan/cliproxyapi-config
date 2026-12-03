@@ -21,6 +21,7 @@ from fastapi import APIRouter, Query, status
 from fastapi.responses import JSONResponse
 
 from ..api.deps import DbSession
+from ..api.staff_auth import STAFF_ONLY
 from ..schemas.events import (
     EventListItem,
     StaffMealEventCreate,
@@ -40,7 +41,7 @@ _Q_FROM_DATE = Query(default=None)
 _Q_TO_DATE = Query(default=None)
 _Q_LIMIT = Query(default=200, ge=1, le=500)
 
-router = APIRouter(prefix="/events", tags=["events"])
+router = APIRouter(prefix="/events", tags=["events"], dependencies=STAFF_ONLY)
 
 
 @router.post(

@@ -24,6 +24,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
+from .pos_auth import ManagerOverride
+
 
 def _reject_float(value: Any) -> Any:
     """Pre-validator: reject bare ``float`` literals on money fields.
@@ -182,6 +184,23 @@ class OrderVoidRequest(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     reason: str = Field(min_length=1, max_length=200)
+    # Voiding is sensitive (restores stock, drops revenue). Same gate as refund:
+    # POS staff whose role lacks the permission supply a manager PIN here.
+    override: ManagerOverride | None = None
+
+
+class OrderRefundRequest(BaseModel):
+    """``POST /orders/{id}/refund`` request body — full refund of a CLOSED order.
+
+    Sensitive (moves money out): the bearer POS principal's role must hold the
+    void permission, or a manager authorizes inline via ``override`` (same gate
+    as 退菜 — ``pos_auth_service.authorize_sensitive``).
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    reason: str = Field(min_length=1, max_length=200)
+    override: ManagerOverride | None = None
 
 
 # ──────────────────────────────────────────────────────────────────────────
@@ -189,11 +208,21 @@ class OrderVoidRequest(BaseModel):
 # ──────────────────────────────────────────────────────────────────────────
 
 
+class OrderLineModifierResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    option_name: str
+    price_delta: Decimal
+
+
 class OrderLineResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
     menu_item_id: UUID
+    # 套餐組合: set when this line is an auto-expanded $0 component ticket of
+    # a combo item's line (see pos_order_service._expand_combo).
+    combo_parent_id: UUID | None = None
     qty: Decimal
     unit_price: Decimal
     line_total: Decimal
@@ -204,6 +233,7 @@ class OrderLineResponse(BaseModel):
     kitchen_station: str | None = None
     kitchen_status: str | None = None
     sent_to_kitchen_at: datetime | None = None
+    modifiers: list[OrderLineModifierResponse] = Field(default_factory=list)
 
 
 class OrderDiscountResponse(BaseModel):
@@ -227,6 +257,18 @@ class OrderPaymentResponse(BaseModel):
     paid_at: datetime  # rendered Asia/Taipei in the service layer
 
 
+class OrderCustomer(BaseModel):
+    """Minimal member card shown on the POS bill. Phone is ALWAYS masked."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: UUID
+    display_name: str
+    tier: str
+    points_balance: Decimal
+    phone_masked: str | None = None
+
+
 class OrderResponse(BaseModel):
     """``GET /orders/{id}`` and POST returns. Timestamps in Asia/Taipei."""
 
@@ -236,11 +278,20 @@ class OrderResponse(BaseModel):
     store_id: UUID
     tenant_id: UUID
     customer_id: UUID | None = None
+    # Populated by the POS bill endpoints only (member bound to the order);
+    # null when no member is bound or on non-POS endpoints.
+    customer: OrderCustomer | None = None
     order_no: str
     business_date: date
     opened_at: datetime
     closed_at: datetime | None = None
     status: Literal["open", "closed", "voided", "refunded"]
+    # POS provenance (P1/P2): how the order was placed and which seating owns it.
+    order_type: Literal["dine_in", "takeout", "delivery"] | None = None
+    channel: Literal["pos", "table_qr", "tablet", "online", "external"] | None = None
+    table_session_id: UUID | None = None
+    pickup_at: datetime | None = None
+    pickup_called_at: datetime | None = None
     invoice_number: str | None = None
     carrier_type: str | None = None
     carrier_id: str | None = None
@@ -248,20 +299,67 @@ class OrderResponse(BaseModel):
     external_pos_id: str | None = None
     pos_source: str | None = None
     notes: str | None = None
+    # 退款: set only once the order is REFUNDED (Asia/Taipei).
+    refunded_at: datetime | None = None
+    refund_reason: str | None = None
     lines: list[OrderLineResponse] = Field(default_factory=list)
     discounts: list[OrderDiscountResponse] = Field(default_factory=list)
+    # NB: after a refund this also lists the NEGATIVE reversal rows (same
+    # method, ``reference="refund:<original payment id>"``).
     payments: list[OrderPaymentResponse] = Field(default_factory=list)
+
+
+class RefundPaymentReversal(BaseModel):
+    """One reversing tender written by the refund (amount is negative)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    original_payment_id: UUID
+    reversal_payment_id: UUID
+    method: str
+    amount: Decimal  # negative mirror of the original
+    # True for electronic tenders (credit / LINE Pay / …): the books are
+    # reversed here, but the actual 刷退 must be done in the acquirer's portal.
+    gateway_action_required: bool
+
+
+class OrderRefundResponse(BaseModel):
+    """``POST /orders/{id}/refund`` result — the refunded order plus a money summary."""
+
+    model_config = ConfigDict(frozen=True)
+
+    order: OrderResponse
+    refunded_at: datetime  # Asia/Taipei
+    refund_reason: str
+    # None when an admin (店長後台, no employee row) authorized the refund.
+    authorized_by: UUID | None
+    authorized_via: Literal["self", "override", "admin"]
+    refund_total: Decimal  # sum of all reversed tenders (positive number)
+    cash_refunded: Decimal  # leaves the till → shows up as cash_drawer cash_refunds
+    stored_value_refunded: Decimal  # credited back to the member wallet(s)
+    payment_reversals: list[RefundPaymentReversal] = Field(default_factory=list)
+    points_reversed: Decimal  # points clawed back (positive number; 0 if none)
+    # 發票: refund never auto-issues 折讓/作廢 (needs the 加值中心 integration);
+    # when an invoice was issued we flag it for manual handling.
+    invoice_action_required: bool
+    invoice_number: str | None = None
+    invoice_note: str | None = None
 
 
 __all__ = [
     "OrderCloseRequest",
     "OrderCreateRequest",
+    "OrderCustomer",
     "OrderDiscountCreate",
     "OrderDiscountResponse",
     "OrderLineCreate",
+    "OrderLineModifierResponse",
     "OrderLineResponse",
     "OrderPaymentCreate",
     "OrderPaymentResponse",
+    "OrderRefundRequest",
+    "OrderRefundResponse",
     "OrderResponse",
     "OrderVoidRequest",
+    "RefundPaymentReversal",
 ]

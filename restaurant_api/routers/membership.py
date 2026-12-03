@@ -6,7 +6,8 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Query
 
-from ..api.deps import DbSession, TenantId
+from ..api.auth import ADMIN_ONLY, Admin
+from ..api.deps import DbSession, Messenger, TenantId
 from ..schemas.membership_stats import MembershipStatsResponse
 from ..schemas.rfm import (
     BroadcastResult,
@@ -16,7 +17,7 @@ from ..schemas.rfm import (
 )
 from ..services import membership_stats_service, rfm_service
 
-router = APIRouter(prefix="/membership", tags=["membership"])
+router = APIRouter(prefix="/membership", tags=["membership"], dependencies=ADMIN_ONLY)
 
 # Optional rolling window for the flow metrics (1..365 days). Omit = lifetime.
 _Q_DAYS = Query(default=None, ge=1, le=365)
@@ -53,16 +54,24 @@ async def membership_segments(
 @router.post(
     "/segments/{segment}/broadcast",
     response_model=BroadcastResult,
-    summary="對指定 RFM 分眾發 LINE 分眾推播 (回傳投遞數)",
+    summary="對指定 RFM 分眾發 LINE 分眾推播 (需店長登入; 回傳投遞數)",
 )
 async def broadcast_segment(
+    # Pushes real LINE messages to members as the shop's official account —
+    # must never be reachable without a shop-manager login.
+    _admin: Admin,
     segment: RfmSegment,
     payload: SegmentBroadcastRequest,
     session: DbSession,
     tenant_id: TenantId,
+    messenger: Messenger,
 ) -> BroadcastResult:
     return await rfm_service.broadcast_to_segment(
-        session, tenant_id=tenant_id, segment=segment, message=payload.message
+        session,
+        tenant_id=tenant_id,
+        segment=segment,
+        message=payload.message,
+        messenger=messenger,
     )
 
 
