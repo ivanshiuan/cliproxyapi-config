@@ -49,3 +49,4 @@
 ## 系統與AI
 - [[2026-11-25-twenty-crm-benchmark]] — `/crm/*` 5 表 + 七源合併客戶時間軸 API（migration c4e9b2d71a05）
 - [[2026-08-04-nl-uml-nodered-generator]] — 一句需求→UML→Node-RED 可雙向編輯生成器拆解（IR 投影架構、決定式排版、變現在「轉可執行」）
+- [[2026-07-12-open-connector]] — Composio 開源替代品；做 LINE/integrations 正式版時的架構參考（憑證邊界 + action schema + 稽核）
