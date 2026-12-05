@@ -23,6 +23,7 @@ from typing import Annotated
 from fastapi import APIRouter, Query, Response, status
 
 from ..api.deps import DbSession, TenantId
+from ..api.staff_auth import MANAGER_ONLY, STAFF_ONLY
 from ..models import MovementType
 from ..schemas.stock import (
     AdjustmentCreateRequest,
@@ -33,7 +34,7 @@ from ..schemas.stock import (
 )
 from ..services import stock_service
 
-router = APIRouter(prefix="/stock", tags=["stock"])
+router = APIRouter(prefix="/stock", tags=["stock"], dependencies=STAFF_ONLY)
 
 
 # Annotated query-param aliases — keeps signatures short and dodges Ruff B008
@@ -112,6 +113,7 @@ async def list_purchases(
 
 @router.post(
     "/adjustments",
+    dependencies=MANAGER_ONLY,
     response_model=AdjustmentResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Record a 盤點 stock adjustment (one signed stock_movements row).",

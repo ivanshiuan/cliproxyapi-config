@@ -35,6 +35,7 @@ from restaurant_api.main import app
 from restaurant_api.models import Employee, LeaveRequest, Store, TimeClock
 from restaurant_api.routers.clock import get_is_holiday
 from restaurant_api.routers.clock import router as clock_router
+from tests.auth_helpers import grant_staff_login
 
 
 # Override the session-scoped ``_engine`` fixture from conftest with a
@@ -64,6 +65,7 @@ async def client(db_session: AsyncSession):
         yield db_session
 
     app.dependency_overrides[get_db] = _override
+    grant_staff_login()
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
         yield c

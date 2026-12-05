@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 import subprocess
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -41,7 +41,7 @@ def spec_list() -> list[str]:
 
 
 def main() -> None:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     now_str = now.strftime("%Y-%m-%d %H:%M UTC")
     taipei_hour = (now.hour + 8) % 24
     now_taipei = f"{taipei_hour:02d}:{now.minute:02d} Taipei"
@@ -73,8 +73,19 @@ def main() -> None:
         "",
         "> Auto-updated by `daily-brief` workflow. Do not edit manually.",
         "> Manual trigger: GitHub Actions → Daily Brief → Run workflow.",
+        "> Report-only: this file reflects repo file/checkbox counts, not real development progress.",
         "",
         f"last_run: {now_str}",
+        "loop_mode: report_only",
+        f"spec_file_count: {len(specs)}",
+        "spec_completion: not_evaluated",
+        f"handoff_unchecked_checkbox_count: {len(decisions)}",
+        "development_execution: none",
+        "",
+        "<!-- pending_specs / open_decisions kept for backward compatibility.",
+        "     These are raw file/checkbox counts only — NOT a measure of spec",
+        "     completion or actual development progress. See spec_completion",
+        "     and development_execution above for the honest status. -->",
         f"pending_specs: {len(specs)}",
         f"open_decisions: {len(decisions)}",
         "",

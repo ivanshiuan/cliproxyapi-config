@@ -29,6 +29,7 @@ from restaurant_api.api.deps import get_current_tenant_id, get_db
 from restaurant_api.integrations.line import StubLineMessenger
 from restaurant_api.main import app
 from restaurant_api.models import Customer, Store, Tenant
+from tests.auth_helpers import grant_staff_login
 
 pytestmark = pytest.mark.asyncio
 
@@ -44,6 +45,7 @@ async def client(
         return seed_tenant.id
 
     app.dependency_overrides[get_db] = _override_db
+    grant_staff_login()
     app.dependency_overrides[get_current_tenant_id] = _override_tenant
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
