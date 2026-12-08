@@ -70,11 +70,11 @@
     "how_to_apply": "線上登錄服務申請表，次日起 5 個工作日內把紙本送到主要訓練所在地分署（台北市：北基宜花金馬分署 02-8995-6399）；受理後分署轉介顧問、企業參加 4 小時訓練規劃說明會，再由顧問規劃課程",
     "apply_url": "https://onjobtraining.wda.gov.tw/",
     "required_documents": ["服務申請表（系統填寫產出）", "合法設立登記證明影本", "最近一期勞工保險費繳款證明及明細表", "最近一期納稅證明（401 表，或負責人無欠稅證明）", "輔導訓練課程需求調查表"],
-    "source_urls": ["https://laws.mol.gov.tw/FLAW/FLAWDAT0202.aspx?id=FL072135", "https://tkyhkm.wda.gov.tw/News_Content.aspx?n=485942419332C50C&sms=F7376EA5ABF578F3&s=68FCB104DDDE5533", "https://onjobtraining.wda.gov.tw/"],
+    "source_urls": ["https://laws.mol.gov.tw/FLAW/FLAWDAT0202.aspx?id=FL072135", "https://tkyhkm.wda.gov.tw/News_Content.aspx?n=485942419332C50C&sms=F7376EA5ABF578F3&s=68FCB104DDDE5533", "https://onjobtraining.wda.gov.tw/", "https://www.mol.gov.tw/1607/1632/1633/101431/", "https://www.nownews.com/news/6897142", "https://blog.104.com.tw/?p=269395"],
     "as_of": "2026-10-29",
     "confidence": "web_search",
-    "next_round_hint": "116 年度預計 2026-12-16 開始受理（依計畫條文常態規則，正式公告尚未發布）",
-    "notes": "經費用罄即停止受理（115 年度是否用罄未確認，需電話問分署）；輔導與課程須在 11/15 前完成，月底才申請幾乎來不及；10/31 為週六，最後上班日 10/30。可用於員工 AI 工具培訓、食安數位化課程"
+    "next_round_hint": "115 年度已於 2026-10-31 截止。116 年度依計畫條文預計 2026-12-16 開始受理；勞動部 2026-12-01 修正大人提與小人提，大人提受理期間改為前一年度 12/1 至當年度 9/30，小人提受理期間有沒有跟著改未確認，以分署公告為準",
+    "notes": "經費用罄即停止受理（115 年度是否用罄未確認，需電話問分署）；輔導與課程須在 11/15 前完成，月底才申請幾乎來不及；10/31 為週六，最後上班日 10/30。可用於員工 AI 工具培訓、食安數位化課程。勞動部 2026-12-01 修正發布：加碼 AI 與淨零課程（大人提外訓最高補助 80%）、中高齡訓練計畫併入大人提與小人提統一申辦；小人提輔導與訓練費用仍由政府全額負擔（勞動部新聞稿與 NOWnews、104 報導，官方原文讀不到）"
   },
   {
     "id": "tcloud-digital",
@@ -591,7 +591,7 @@
     "source_urls": ["https://sbir.sme.gov.tw/cross/info", "https://sbir.sme.gov.tw/cross/notice", "https://sbir.sme.gov.tw/cross/download", "https://www.moea.gov.tw/MNS/populace/news/wHandNews_File.ashx?file_id=127963", "https://www.moea.gov.tw/Mns/populace/news/wHandNews_File.ashx?file_id=127958"],
     "as_of": "2026-11-29",
     "confidence": "official",
-    "next_round_hint": "116 年度受理到 2026-12-07。過去三年都在 10 月中公告下一年度申請須知（114 年度 2024-10-11、115 年度 2025-10-17、116 年度 2026-10-14），117 年度尚未公告",
+    "next_round_hint": "116 年度已於 2026-12-07 17:30 截止（SBIR 官網 2026-12-09 查無延長公告）。過去三年都在 10 月中公告下一年度申請須知（114 年度 2024-10-11、115 年度 2025-10-17、116 年度 2026-10-14），117 年度尚未公告",
     "notes": "116 年度申請須知 2026-10-14 核定，2026-11-29 已在 SBIR 官網查證原文（申請須知、FAQ、懶人包）。最大門檻是合作夥伴：至少 2 家非關係人的中小企業組聯盟，帝國不能自己申請。12/7 前找得到夥伴（例如 POS、設備或食材供應鏈的科技廠商）就可用代理式 AI 主軸提案；來不及就列為 117 年度目標，先把夥伴和計畫書準備好。名額不多：113 年度核定 13 件、114 年度 20 件、115 年度 19 件"
   },
   {
@@ -599,9 +599,9 @@
     "name": "企業創新研發布局推動計畫",
     "agency": "經濟部產業技術司（計畫管理單位：台北市電腦商業同業公會）",
     "category": "grant",
-    "status": "unknown",
+    "status": "open",
     "window_open": null,
-    "window_close": null,
+    "window_close": "2026-12-31",
     "max_amount_twd": "30000000",
     "subsidy_rate": null,
     "amount_notes": "單案補助最高 3,000 萬元（中央社、工商時報都有報導）。補助比例未確認：中央社寫以計畫全程總經費 50% 為上限、計畫期程兩年，未找到第二個來源",
@@ -609,14 +609,14 @@
       "requires": ["符合申請資格（資格條文未查到，未確認）", "總經理擔任計畫主持人，並提出公司未來 3 年技術路程圖（報導所述審查重點，未確認）", "自籌部分計畫經費（補助比例未確認）"],
       "notes": "計畫目的是協助企業把研發能量制度化、規劃未來 3 年技術藍圖。帝國有自研 AI 營運軟體，可以拿來提案；但 15 人的公司是否符合資格、是否要求既有研發部門或一定研發人力，都未確認。經濟部服務網 2026-08 另有一份標示「國內研發中心」的簡報，內容與適用對象未讀到"
     },
-    "how_to_apply": "一階段審查（省去構想審），計畫書上限 30 頁；受理方式與截止日以計畫網站公告為準。諮詢：A+ 企業創新專案辦公室 (02)2341-2314",
+    "how_to_apply": "隨到隨審，受理至 2026-12-31，計畫書送產業技術司 A+ 企業創新專案辦公室；一階段審查（省去構想審），計畫書上限 30 頁。諮詢：A+ 企業創新專案辦公室 (02)2341-2314",
     "apply_url": "https://service.moea.gov.tw/EE514/tw/aiip/",
     "required_documents": [],
     "source_urls": ["https://www.cna.com.tw/news/afe/202511120232.aspx", "https://www.ctee.com.tw/news/20251113700097-430104", "https://service.moea.gov.tw/EE514/wSite/public/Attachment/00106/f1760674352721.pdf", "https://service.moea.gov.tw/EE514/wSite/public/Attachment/00106/f1764570023591.pdf", "https://service.moea.gov.tw/EE514/wSite/public/Attachment/00106/f1786096466825.pdf"],
-    "as_of": "2026-11-23",
+    "as_of": "2026-12-09",
     "confidence": "web_search",
     "next_round_hint": null,
-    "notes": "經濟部 2025-11-12 公布。截止日未確認：中央社報導寫申請至 115 年 12 月 31 日（2026-12-31），但官方原文讀不到、也沒有第二個來源，而且 2026-08 有更新版簡報，截止日可能已改。若 12/31 屬實，只剩約 5 週。下一步：盡快打 (02)2341-2314 問截止日、申請資格，以及 15 人的公司能不能申請"
+    "notes": "經濟部 2025-11-12 公布。截止日 2026-12-31：中央社與工商時報都這樣寫，搜尋摘要顯示經濟部 2026-08 的簡報也寫隨到隨審、受理至 115 年 12 月 31 日；官方原文仍讀不到，截止日有沒有延長未見公告。15 人的公司能不能申請仍未確認。只剩約 3 週，要申請就先打 (02)2341-2314 問資格"
   },
   {
     "id": "ai-talent-enterprise-class",
