@@ -130,6 +130,8 @@ ignore = ["E501"]  # line length handled by formatter
 "scripts/to_md.py" = ["RUF001", "RUF002", "RUF003"]
 # watch_video.py 同理：docstring/註解/使用者輸出刻意用中文標點。
 "scripts/watch_video.py" = ["RUF001", "RUF002", "RUF003"]
+# build_proposal_docx.py 輸出給 Ivan 看的中文訊息，刻意用中文標點。
+"scripts/build_proposal_docx.py" = ["RUF001", "RUF002", "RUF003"]
 "scripts/seed_wheel_campaign.py" = ["RUF001"]
 "scripts/seed_growth_demo.py" = ["RUF001"]
 "scripts/line_check.py" = ["RUF001"]
