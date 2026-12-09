@@ -292,6 +292,10 @@ watch-video: ## Split a video/YouTube into timestamped frames + transcript (usag
 	$(if $(TRANSCRIBE),uv run --with faster-whisper,uv run) scripts/watch_video.py "$(FILE)" \
 		$(if $(TRANSCRIBE),--transcribe,) $(if $(FRAMES),--frames "$(FRAMES)",)
 
+.PHONY: proposal-docx
+proposal-docx: ## Build 企業創新研發布局 proposal: Markdown -> Word (A4/12pt) + PDF with page count
+	.venv/bin/python scripts/build_proposal_docx.py docs/subsidies/moea_rd_layout_proposal.md
+
 # ----- info --------------------------------------------------------------
 
 .PHONY: status
