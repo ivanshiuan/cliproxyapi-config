@@ -253,7 +253,8 @@ def test_report_shows_program_notes_and_next_round(tmp_path: Path) -> None:
     if not SEED_PATH.exists() or not PROFILE_PATH.exists():
         pytest.skip("seed or profile not found")
     output = tmp_path / "radar.md"
-    run_offline(SEED_PATH, PROFILE_PATH, output, today=TODAY)
+    # 小人提 seed 已換成 116 年度梯次（2026-12-16 起受理），用受理期間內的日期
+    run_offline(SEED_PATH, PROFILE_PATH, output, today=date(2026, 12, 17))
     md = output.read_text(encoding="utf-8")
     small_biz = _seed_program("small-biz-training")
     rd = _seed_program("rd-substitute-service")
