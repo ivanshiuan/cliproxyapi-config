@@ -4,8 +4,8 @@
 company_name: "帝國餐飲科技有限公司"
 industry_code: "5610"          # 主計總處：餐館業
 industry_desc: "AI 驅動餐飲營運系統（餐館業）"
-employee_count: 15
-insured_employees: 12          # 勞保投保人數
+employee_count: 10             # 約 10 人（含自營門市人員），負責人確認（2027-01-01）
+insured_employees: null        # 勞保投保人數：未確認，以勞保投保清冊為準
 capital_twd: "5000000"         # 實收資本額 500 萬
 founded: "2023-06-01"
 region: "台北市"
@@ -21,7 +21,7 @@ digital_tools:
   - "Claude Code / DevSwarm"
 
 assumptions:
-  - "員工數 15 人為估計，請以勞保投保清冊為準"
+  - "員工數約 10 人（負責人 2027-01-01 確認），精確人數與勞保投保人數請以勞保投保清冊為準"
   - "資本額 500 萬為估計，請以公司登記證明為準"
   - "負責人年齡 35 歲為估計"
   - "是否已取得 20 小時創業輔導課程證明未確認"
